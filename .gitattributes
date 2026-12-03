@@ -1,0 +1,4 @@
+# the sources, the shaders included as text and the manifests: LF wherever they are checked out (rustfmt and the
+# shaders' tests read them the same on Linux and Windows)
+* text=auto eol=lf
+*.png binary

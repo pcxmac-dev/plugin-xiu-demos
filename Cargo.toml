@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/xiu-demos"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# xiu-scheme's floor (liminal-xiu's rust-version: 1.89); wgpu 30 itself needs 1.87
+rust-version = "1.89"
+license = "0BSD"
+repository = "https://github.com/pcxmac-dev/plugin-xiu-demos"
+
+[workspace.dependencies]
+# The interface Xiu's schemes implement: liminal-xiu's crates/xiu-scheme, at a commit of liminal-xiu. Built inside
+# liminal-xiu, its workspace patches this source to its own crates/xiu-scheme, so there is one copy of the trait.
+xiu-scheme = { git = "https://github.com/pcxmac-dev/liminal-xiu", rev = "7519b3e8aafd3eaa16ac0e729776048024c451d2" }
+log = "0.4"
+# no backend named here: the executable that draws (Xiu's xiu-render) names them per target
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+# the tests: every shader written as GLSL ES 3.0 for WebGL2, as wgpu's GL backend writes it
+naga = { version = "30.0.2", features = ["wgsl-in", "glsl-out"] }
+# the pictures drawn off-screen (crates/xiu-demos/examples/shots.rs)
+png = "0.18"
+pollster = "0.4"
+
+[profile.release]
+lto = "thin"

@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.1.0 (2026-12-03)
+
+The first release: background render schemes for Liminal Xiu, selectable in its shell (the user, 2026-12-03: "lets
+create a plugin called demos for the terminal, and they will be different render schemes, that are selectable").
+Built for Xiu 0.22.5, against liminal-xiu's `xiu/crates/xiu-scheme` at 7519b3e8 (DESIGN.md: how the two repositories
+depend on each other).
+
+- **`mystify`**, Xiu's default: Mystify's lines as Xiu drew them itself from 0.22.0 to 0.22.3 (moved here; a test
+  compares them with the old code's numbers), and behind the window an invisible cube whose front face is the window,
+  with a padded soccer ball bouncing about inside it (the user: "a 3d ball bouncing against a cube who is bounded by the
+  window, show an slight impact grid effect when bouncing, make the ball look like a soccer ball").
+  - The ball is real geometry (the user, with a reference picture: "it should show the padding on the ball, so when it
+    renders its not perfectly round, its padded, look for the divots around the stitching", "yes please use real
+    geometry, not just a texture"): the 1970 Telstar pattern, 12 black pentagons and 20 white hexagons; each panel
+    pillowed from its seams to its crown, each seam a groove with its stitches in it, so the outline is gently
+    scalloped; ray-marched per pixel through the thin shell the surface lies in, its normals and light from that shape;
+    smooth and glossy under a clear coat; anti-aliased at its edge.
+  - Its flight: 0.42 window heights a second, perfectly elastic bounces off the six faces at the padded shape's outer
+    radius (never sinking into a face), found exactly at any frame rate; the spin taken from each touch (80% of the
+    slip at the contact point taken away).
+  - The cube is invisible: each face a grid of crossing lines a quarter of the ball's diameter apart, dark at rest. A
+    bounce lights its face as a drop of water lights a pond: a few concentric crests run out from the contact point to
+    three or four ball diameters, the first leading, fading with distance and time, gone in about 1.5 s; only the lines
+    light up, nothing at the contact point itself; on the window the waves are drawn in front of the ball.
+  - The ball is dimmed (as Mystify's lines, 0.55) while Xiu's text is shown over it, at full brightness while the text
+    is hidden (`set_text_shown`).
+  - Drawn back to front in Xiu's first pass, no depth buffer; WebGL2's limits everywhere. The pipelines are made in
+    wgpu error scopes: a GPU that refuses them leaves the scheme drawing nothing rather than ending Xiu.
+- **Tests** (52, no GPU): the ball's shape (crowns on the outer sphere, seams lower, the outline not a circle), the
+  flight (a million steps inside the box with the energy kept; bounces at the outer radius; the spin from the touch;
+  the same seed giving the same ball at any frame length), the panels (60 corners, 90 seams, 32 panels, their angles),
+  the waves (crests running outward, dark troughs, nothing at the contact point, gone within their life), the grid,
+  nothing drawn at rest, the dimming under the text, a GPU failure dropping the scheme, the camera, the scene's
+  uniforms, Mystify against the old numbers, every shader written as GLSL ES 3.0 for WebGL2.
+- **`examples/shots.rs`**: pictures drawn off-screen (no window, nothing listening): the ball close up beside a
+  reference picture, the waves after a bounce, the scene at rest; and `--bench`, the scheme's cost at 3840x2160: about
+  0.2 ms a frame more than a frame that only clears with Vulkan on an RTX 5090 Laptop GPU, 0.9 ms with OpenGL.
+- **Licence**: 0BSD (LICENSE, LICENSE.md).

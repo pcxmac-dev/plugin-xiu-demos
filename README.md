@@ -1,0 +1,109 @@
+# plugin-xiu-demos
+
+Background render schemes for Liminal Xiu, the terminal: what Xiu draws behind its text, one scheme at a time, chosen
+in Xiu's shell. The user, 2026-12-03: "lets create a plugin called demos for the terminal, and they will be different
+render schemes, that are selectable".
+
+The schemes are Rust and WGSL, compiled into Xiu's executable (native and wasm32) as a Cargo dependency: no
+JavaScript, nothing loaded at run time, the same scheme and the same pictures in a window and in a browser (WebGPU, or
+WebGL2's limits wherever Xiu runs).
+
+## The schemes
+
+**`mystify`** (Xiu's default): Mystify's moving lines across the window, as Xiu drew them itself from 0.22.0 to
+0.22.3 (moved here unchanged: the same seed gives the same lines, a test compares them with the old code's), and
+behind the window an invisible cube whose front face is the window itself, with a padded soccer ball bouncing about
+inside it:
+
+- **The ball** is real geometry, not a texture: a padded leather ball of the 1970 Telstar pattern, 12 black pentagons
+  and 20 white hexagons. Each panel is pillowed, its crown on the outer sphere and its sides falling towards its seams;
+  along every seam the surface dips into a narrow groove where the stitches are. So it is not perfectly round: its
+  outline is gently scalloped where seams cross it (about 3% of its radius), and its normals, its shade and its
+  highlights come from that shape. It is ray-marched per pixel (the surface's radius for each direction, the same
+  function the tests check on the CPU), anti-aliased at its edge, smooth and glossy under a clear coat that mirrors a
+  soft box light, as the user's reference picture shows.
+- **Its flight**: a calm speed (0.42 window heights a second), perfectly elastic bounces off the six faces (the speed
+  never changes), collisions at the padded shape's outer radius (the crowns: no part of it ever sinks into a face),
+  and spin taken from each touch: the face's grip takes most of the slip at the contact point away, as a real ball's
+  would.
+- **The cube** is invisible. Each face is a grid of crossing lines about a quarter of the ball's diameter apart, dark
+  at rest. A bounce lights the face it hit as a drop of water lights a pond (the user: "the brightness is equivalent to
+  the shape a drop of water makes as it impacts"): a few concentric crests, bright rings with dark troughs between them,
+  run out from the contact point, the first one leading, out to three or four ball diameters, fading with distance and
+  time, gone after about 1.5 s. Only the grid's lines light up, in the theme's accent colour with a narrow glow; the
+  space between them stays dark, and nothing is lit at the contact point itself (no bright cross through the ball's
+  centre). Several bounces' waves can overlap.
+- **Under the text**: while Xiu's text is shown over the scheme the ball is dimmed as Mystify's lines are (to 0.55),
+  so the text stays easy to read; with the text hidden it is drawn at full brightness (`xiu_demos::set_text_shown`).
+- The ball's radius (to its crowns) is 7.5% of the window's shorter side; the cube is one window height deep.
+
+Pictures, drawn off-screen by `examples/shots.rs`: the ball close up from three sides beside the reference, the waves
+on the back wall, the floor and a side wall 0 to 1.5 s after a bounce, and the scene at rest.
+
+## In Xiu
+
+Xiu adds the schemes to its registry (`Registry::new().with(xiu_demos::register)`); its shell lists and switches
+them for the session:
+
+```
+scheme             the scheme drawn now
+scheme list        the schemes this Xiu has, the one drawn marked
+scheme set NAME    draw NAME from now on (this session only)
+```
+
+When Xiu shows or hides its text (its terminal overlay), it calls `xiu_demos::set_text_shown(shown)`; until it does,
+the text counts as shown. (xiu-scheme's interface has no word for it yet: DESIGN.md.)
+
+## The interface
+
+A scheme implements `xiu_scheme::Scheme`, from the `xiu-scheme` crate of liminal-xiu (`xiu/crates/xiu-scheme`):
+
+- `name`, `description`;
+- `init` with the device, the queue and the target's format (and the theme's colours);
+- `resize` to the surface's pixels and scale;
+- `update(dt)`, its state a function of its seed and the steps it was given (`xiu_scheme::Rng`, splitmix64);
+- `prepare` (its buffers written before the frame's pass) and `draw`, in Xiu's first pass, before the text;
+- `event`, for later (none answers yet).
+
+The `wgpu` this crate draws with must be the very version xiu-scheme's trait names (30.0 now): Cargo then builds one
+copy of it, and a scheme's `RenderPass` is the one Xiu's host hands it. A different version would be a second crate
+whose types do not match, and the build would stop. So the two are raised together (DESIGN.md).
+
+Making a scheme on the GPU is checked: its pipelines are made inside wgpu error scopes, and if the GPU refuses them (a
+shader the driver will not take) the scheme draws nothing, rather than ending Xiu.
+
+Xiu's `xiu_scheme::Host` runs the chosen scheme: its clock catches the scheme up to a snapshot's time, then moves it
+on by no more than 0.1 s a frame, so a hidden window, a background tab or the animation turned off pauses the scene.
+How the two repositories depend on each other, and what changes in both when the interface does, is
+[DESIGN.md](DESIGN.md).
+
+## Build and test
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The tests need no GPU and open no window: the ball's shape (the crowns on the outer sphere, the seams lower, the
+outline not a circle), the flight (a million steps in the box, the energy kept, the spin from the touch, collisions at
+the outer radius), the panels (32 centres, 90 seams, their angles), the waves (crests running outward, dark troughs,
+nothing at the contact point, gone within their life), the grid, nothing drawn at rest, the dimming under the text, a
+GPU failure dropping the scheme, the generator, Mystify against the old code's numbers, and each shader parsed,
+validated and written as GLSL ES 3.0 for WebGL2.
+
+The pictures, and the scheme's cost at 3840x2160 (drawn off-screen with no window and nothing listening; Vulkan, or
+OpenGL with `LIMINAL_XIU_BACKEND=gl`):
+
+```
+cargo run --release --example shots -- OUT_DIR [--reference PNG]
+cargo run --release --example shots -- --bench
+```
+
+On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 cost about 0.2 ms a frame more than frames that only clear with
+Vulkan (0.27 ms against 0.064 ms), and about 0.9 ms more with OpenGL (1.01 ms against 0.13 ms).
+
+## Licence
+
+0BSD: [LICENSE](LICENSE), and what that means for this repository and its dependencies in [LICENSE.md](LICENSE.md).
