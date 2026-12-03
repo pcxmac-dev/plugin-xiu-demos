@@ -28,11 +28,11 @@ pub const NAME: &str = "mystify";
 /// What `scheme list` says of it.
 pub const DESCRIPTION: &str = "Mystify's lines, and a padded soccer ball bouncing in an invisible cube that ripples where it hits";
 
-/// How bright the ball is drawn: as lit while nothing is over it, and dimmed as Mystify's lines
-/// are (their brightest is 0.55) while the shell's text is shown over it, so the text stays easy
-/// to read.
+/// How bright the ball and the cube's ripples are drawn: as lit while nothing is over them, and
+/// dimmed while the shell's text is shown over them, so the text stays easy to read (0.1.1: 0.4;
+/// 0.55, Mystify's lines' brightest, left the text at only 2.4 to 2.9:1 against the ball).
 pub const BRIGHTNESS_FULL: f32 = 1.0;
-pub const BRIGHTNESS_UNDER_TEXT: f32 = 0.55;
+pub const BRIGHTNESS_UNDER_TEXT: f32 = 0.4;
 
 /// Stitches along a seam.
 pub const STITCHES: f64 = 10.0;
@@ -65,6 +65,12 @@ pub fn brightness(text_shown: bool) -> f32 {
     } else {
         BRIGHTNESS_FULL
     }
+}
+
+/// How strong the cube's ripples are with the shell's text shown over them or not: dimmed as the
+/// ball is ([`ripple::STRENGTH`] times [`brightness`]).
+pub fn ripple_strength(text_shown: bool) -> f64 {
+    ripple::STRENGTH * f64::from(brightness(text_shown))
 }
 
 /// An error scope's answer, still to come (WebGPU answers later; wgpu-core at once).
@@ -214,14 +220,20 @@ impl Scene {
         out
     }
 
-    /// The grid's uniform for a target: see `grid.wgsl`'s `Grid`.
-    pub fn grid_uniform(&self, srgb: bool) -> Vec<f32> {
+    /// The grid's uniform for a target, with the shell's text shown over it or not: see
+    /// `grid.wgsl`'s `Grid`.
+    pub fn grid_uniform(&self, srgb: bool, text_shown: bool) -> Vec<f32> {
         let s = &self.space;
         let [r, g, b] = Theme::colour(self.theme.accent, srgb);
         let scale = self.viewport.scale.clamp(1.0, 4.0);
         [
             [s.tan_half(), s.aspect, EYE, GRID_HALF_PX * scale],
-            [f64::from(r), f64::from(g), f64::from(b), ripple::STRENGTH],
+            [
+                f64::from(r),
+                f64::from(g),
+                f64::from(b),
+                ripple_strength(text_shown),
+            ],
             [
                 ripple::SPEED,
                 ripple::WAVELENGTH.0,
@@ -319,7 +331,7 @@ impl Scheme for Scene {
         let line_floats = lines::triangles(&self.segments(), LINE_PX * scale, size, srgb);
         let (grid_floats, behind) = self.ripples.vertices(self.time, &self.space);
         let ball = self.ball_uniform(srgb, self.text_shown);
-        let grid = self.grid_uniform(srgb);
+        let grid = self.grid_uniform(srgb, self.text_shown);
         if let Some(parts) = &mut self.parts {
             parts.write(gpu, &line_floats, &grid_floats, behind, &ball, &grid);
         }
@@ -734,12 +746,176 @@ mod tests {
     #[test]
     fn the_grids_uniform_holds_the_waves_numbers() {
         let s = scene((1280, 720));
-        let g = s.grid_uniform(false);
+        let g = s.grid_uniform(false, false);
         assert_eq!(g.len(), GRID_FLOATS);
         assert_eq!(g[3], GRID_HALF_PX as f32);
         assert_eq!(g[7], ripple::STRENGTH as f32);
         assert_eq!(g[8..12], [2.6f32, 0.55, 0.35, 3.75]);
         assert_eq!(g[12], ripple::LIFE as f32);
+    }
+
+    #[test]
+    fn the_ripples_are_dimmed_as_the_ball_is_while_the_text_is_shown() {
+        let s = scene((1280, 720));
+        // 0.1.1: 0.4 under the text (0.55 left the text at 2.4 to 2.9:1), full when it is hidden
+        assert_eq!(BRIGHTNESS_UNDER_TEXT, 0.4);
+        assert_eq!(s.grid_uniform(false, true)[7], 0.4);
+        assert_eq!(s.grid_uniform(false, false)[7], ripple::STRENGTH as f32);
+        assert_eq!(
+            s.grid_uniform(true, true)[7],
+            s.grid_uniform(false, true)[7]
+        );
+        for shown in [true, false] {
+            let ball = s.ball_uniform(false, shown)[7];
+            assert_eq!(f64::from(ball) * ripple::STRENGTH, ripple_strength(shown));
+        }
+    }
+
+    /// The extremes, in pixels, of every line Mystify draws over `seconds` at 60 frames a second.
+    fn line_extremes(s: &mut Scene, seconds: f64) -> [f32; 4] {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for _ in 0..(seconds * 60.0) as usize {
+            s.update(1.0 / 60.0);
+            for l in s.segments() {
+                for (x, y) in [l.from, l.to] {
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                }
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn mystifys_lines_bounce_off_all_four_edges_of_the_surface_at_any_scale() {
+        // the surface's size is in physical pixels at every scale (the user's browser: 1164x1038
+        // CSS px at 1.25, 1455x1298 drawn): the lines reach its last pixel on each side and
+        // never go past it
+        for (size, scale) in [
+            ((1455, 1298), 1.25),
+            ((1280, 720), 1.0),
+            ((2560, 1440), 2.0),
+            ((1001, 892), 0.859),
+            ((640, 1138), 1.5),
+        ] {
+            let mut s = Scene::new(SEED);
+            s.resize(Viewport { size, scale });
+            let [x0, y0, x1, y1] = line_extremes(&mut s, 90.0);
+            let (w, h) = ((size.0 - 1) as f32, (size.1 - 1) as f32);
+            assert!(
+                x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h,
+                "{size:?}: inside"
+            );
+            assert!(
+                x0 < 1.0 && y0 < 1.0 && x1 > w - 1.0 && y1 > h - 1.0,
+                "{size:?} at {scale}: the lines reach x {x0}..{x1}, y {y0}..{y1}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_a_resize_the_lines_bounce_off_the_new_edges_and_never_the_old_ones() {
+        // started small (the page before its layout, a window opened small), then made larger,
+        // then smaller than at first
+        let mut s = Scene::new(SEED);
+        s.resize(Viewport {
+            size: (900, 600),
+            scale: 1.0,
+        });
+        line_extremes(&mut s, 5.0);
+        for (size, scale) in [((1455, 1298), 1.25), ((640, 360), 1.0)] {
+            s.resize(Viewport { size, scale });
+            let [x0, y0, x1, y1] = line_extremes(&mut s, 90.0);
+            let (w, h) = ((size.0 - 1) as f32, (size.1 - 1) as f32);
+            assert!(
+                x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h,
+                "{size:?}: inside"
+            );
+            assert!(
+                x0 < 1.0 && y0 < 1.0 && x1 > w - 1.0 && y1 > h - 1.0,
+                "{size:?}: x {x0}..{x1}, y {y0}..{y1}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lines_drawn_at_an_edge_cover_its_last_pixel_in_clip_space() {
+        // a corner at the last pixel is drawn to the surface's edge in clip space (the quad
+        // around the pixel's centre), on the surface's own size, at any scale
+        for (size, scale) in [
+            ((1455, 1298), 1.25),
+            ((1280, 720), 1.0),
+            ((2560, 1440), 2.0),
+        ] {
+            let mut s = Scene::new(SEED);
+            s.resize(Viewport { size, scale });
+            let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+            for _ in 0..(90 * 60) {
+                s.update(1.0 / 60.0);
+                let v = lines::triangles(&s.segments(), LINE_PX * scale as f32, size, false);
+                for c in v.chunks(lines::VERTEX_FLOATS) {
+                    lo = (lo.0.min(c[0]), lo.1.min(c[1]));
+                    hi = (hi.0.max(c[0]), hi.1.max(c[1]));
+                }
+            }
+            // a pixel is 2 / size wide in clip space: the lines reach within one of each edge
+            let (px, py) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
+            assert!(
+                lo.0 < -1.0 + px && hi.0 > 1.0 - px,
+                "{size:?} x {lo:?} {hi:?}"
+            );
+            assert!(
+                lo.1 < -1.0 + py && hi.1 > 1.0 - py,
+                "{size:?} y {lo:?} {hi:?}"
+            );
+            // and past it by no more than the line's half width
+            let reach = LINE_PX * scale as f32;
+            assert!(lo.0 > -1.0 - reach * px && hi.0 < 1.0 + reach * px);
+        }
+    }
+
+    #[test]
+    fn the_cubes_front_face_is_the_window_and_the_ball_is_sized_in_physical_pixels() {
+        for (size, scale) in [
+            ((1455, 1298), 1.25),
+            ((1280, 720), 1.0),
+            ((2560, 1440), 2.0),
+        ] {
+            let mut s = Scene::new(SEED);
+            s.resize(Viewport { size, scale });
+            let space = *s.space();
+            let (min, max) = (space.min(), space.max());
+            // the front face's corners are the surface's corners, at any scale
+            assert_eq!(space.pixels([min[0], max[1], 0.0], size), (-0.5, -0.5));
+            let far = space.pixels([max[0], min[1], 0.0], size);
+            assert!(
+                (far.0 - (size.0 as f32 - 0.5)).abs() < 1e-3,
+                "{size:?} {far:?}"
+            );
+            assert!(
+                (far.1 - (size.1 as f32 - 0.5)).abs() < 1e-3,
+                "{size:?} {far:?}"
+            );
+            // the ball's pixel (its anti-aliased edge) is one of the surface's physical pixels
+            s.update(1.0);
+            let u = s.ball_uniform(false, false);
+            assert_eq!(u[4], space.aspect as f32);
+            assert_eq!(u[5], 2.0 / size.1 as f32, "{size:?}");
+            // over a run it touches every face: its centre an outer radius from each
+            let r = s.ball().unwrap().radius * shape::OUTER;
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for _ in 0..(120 * 60) {
+                s.update(1.0 / 60.0);
+                let c = s.ball().unwrap().centre;
+                for i in 0..3 {
+                    lo[i] = lo[i].min(c[i]);
+                    hi[i] = hi[i].max(c[i]);
+                }
+            }
+            for i in 0..3 {
+                assert!(lo[i] - (min[i] + r) < 0.02, "{size:?} axis {i}: {}", lo[i]);
+                assert!((max[i] - r) - hi[i] < 0.02, "{size:?} axis {i}: {}", hi[i]);
+            }
+        }
     }
 
     #[test]

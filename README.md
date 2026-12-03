@@ -33,8 +33,9 @@ inside it:
   time, gone after about 1.5 s. Only the grid's lines light up, in the theme's accent colour with a narrow glow; the
   space between them stays dark, and nothing is lit at the contact point itself (no bright cross through the ball's
   centre). Several bounces' waves can overlap.
-- **Under the text**: while Xiu's text is shown over the scheme the ball is dimmed as Mystify's lines are (to 0.55),
-  so the text stays easy to read; with the text hidden it is drawn at full brightness (`xiu_demos::set_text_shown`).
+- **Under the text**: while Xiu's text is shown over the scheme the ball and the cube's ripples are dimmed to 0.4, so
+  the text stays easy to read; with the text hidden (as Xiu starts) they are drawn at full brightness
+  (`xiu_demos::set_text_shown`).
 - The ball's radius (to its crowns) is 7.5% of the window's shorter side; the cube is one window height deep.
 
 Pictures, drawn off-screen by `examples/shots.rs`: the ball close up from three sides beside the reference, the waves
@@ -51,8 +52,9 @@ scheme list        the schemes this Xiu has, the one drawn marked
 scheme set NAME    draw NAME from now on (this session only)
 ```
 
-When Xiu shows or hides its text (its terminal overlay), it calls `xiu_demos::set_text_shown(shown)`; until it does,
-the text counts as shown. (xiu-scheme's interface has no word for it yet: DESIGN.md.)
+Xiu tells the schemes whether its text (its terminal overlay) is shown: its painter calls
+`xiu_demos::set_text_shown(shown)` before every frame (Xiu 0.22.6 on); until it does, the text counts as hidden, as
+Xiu starts. (xiu-scheme's interface at 7519b3e has no word for it: DESIGN.md.)
 
 ## The interface
 

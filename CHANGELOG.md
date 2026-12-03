@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.1 (2026-12-03)
+
+For Xiu 0.22.6, which tells the schemes whether its text is shown before every frame it draws (still against
+liminal-xiu's `xiu/crates/xiu-scheme` at 7519b3e8: nothing in the interface changed).
+
+- **Under the text, dimmer**: the ball is drawn at 0.4 of its brightness while Xiu's text is shown over it
+  (`BRIGHTNESS_UNDER_TEXT`, was 0.55, which a review measured at only 2.4 to 2.9:1 for the text against the ball), and
+  the cube's ripples are dimmed the same way (their strength times the same factor, `scene::ripple_strength`). With the
+  text hidden, as Xiu starts, both are at full brightness.
+- **Hidden until told**: `set_text_shown` now starts false (the text hidden), as Xiu 0.22.4 and later start with their
+  overlay hidden; Xiu 0.22.6 sets it every frame.
+- **The edges, tested at any scale** (the user, watching Xiu in a browser at device scale 1.25: "where the lines are
+  bouncing, they don't reach the limit of the blackness"): Mystify's polygons bounce in the surface's physical pixels,
+  the size the scheme is given, and the lines are drawn on that same size, so there was no bound to correct here.
+  New tests hold it: over 90 s the lines reach the last pixel on every side, and never pass it, at 1455x1298 (1.25),
+  1280x720, 2560x1440 (2), 1001x892 (0.859) and 640x1138 (1.5); after a resize (900x600, then 1455x1298, then 640x360)
+  they reach the new edges and only those; in clip space they cover the last pixel's centre on each side; the cube's
+  front face is the window and the ball's pixel a physical one at any scale, and the ball touches all six faces. Each
+  test fails with the bound made wrong on purpose (the logical size, a stale size after a resize, a bounce at 86% of
+  the width, the ball's pixel in logical pixels).
+
 ## 0.1.0 (2026-12-03)
 
 The first release: background render schemes for Liminal Xiu, selectable in its shell (the user, 2026-12-03: "lets

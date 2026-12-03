@@ -195,8 +195,9 @@ Drawn per pixel on a quad that covers the ball on the screen, with no texture:
   key light is, a smaller one for the fill and the room's dim gradient, so each pillow carries its own highlight as in
   the reference. Black pentagons, white hexagons, mixed across a seam over a pixel; no grain, no wear: smooth and
   glossy as the reference.
-- **The brightness**: full while nothing is over the scheme, 0.55 (as Mystify's lines) while Xiu's text is shown over
-  it, applied as the eye sees it (on the encoded colour).
+- **The brightness**: full while nothing is over the scheme, 0.4 while Xiu's text is shown over it (0.1.1; 0.55, as
+  Mystify's lines, left the text at only 2.4 to 2.9:1 against the ball), applied as the eye sees it (on the encoded
+  colour). The cube's ripples are dimmed the same way (their strength times the same factor).
 
 ### The cube's grid and its waves (`ripple.rs`, `shaders/grid.wgsl`)
 
@@ -234,9 +235,11 @@ behind the ball, which drawing the ball after them gives exactly.
 ### Text over the scheme
 
 Xiu's terminal overlay (0.22.4) shows or hides the shell's text. The interface (`xiu_scheme::Scheme`) has no word for
-it yet, so the plug-in takes it on its own: `xiu_demos::set_text_shown(shown)`, read by each scheme at each frame,
-true until Xiu says otherwise (an Xiu without the overlay always shows its text). When xiu-scheme gains it (an event,
-or a field of the frame), that is an interface change: steps 1 to 3 above, and this call goes.
+it at 7519b3e, so the plug-in takes it on its own: `xiu_demos::set_text_shown(shown)`, read by each scheme at each
+frame, false (the text hidden, as Xiu starts) until Xiu says otherwise. Xiu 0.22.6's painter calls it before every
+frame it draws, with whether its text is shown. A field of the frame in xiu-scheme would be the better place, but the
+plug-in could only read it by naming a newer liminal-xiu commit (steps 1 to 3 above, both repositories pushed in
+turn): until then this call stays.
 
 ### When the GPU refuses
 

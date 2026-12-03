@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/xiu-demos"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # xiu-scheme's floor (liminal-xiu's rust-version: 1.89); wgpu 30 itself needs 1.87
 rust-version = "1.89"

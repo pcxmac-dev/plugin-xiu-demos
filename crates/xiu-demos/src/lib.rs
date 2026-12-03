@@ -38,18 +38,20 @@ pub fn register(registry: &mut xiu_scheme::Registry) {
     registry.add(scene::entry());
 }
 
-/// Whether the shell's text is shown over the schemes now (until Xiu says otherwise, it is).
-static TEXT_SHOWN: AtomicBool = AtomicBool::new(true);
+/// Whether the shell's text is shown over the schemes now: hidden until Xiu says otherwise, as
+/// Xiu starts with its terminal overlay hidden (0.22.4 on).
+static TEXT_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Tells the schemes whether Xiu's text (its terminal overlay) is shown over them: while it is,
-/// they keep down what would make it hard to read (the ball is dimmed as Mystify's lines are);
-/// while it is hidden, they are drawn at full brightness. Read at each frame. (xiu-scheme's
-/// interface has no word for it yet: until it has, Xiu calls this when its overlay is toggled.)
+/// they keep down what would make it hard to read (the ball and the cube's ripples are dimmed,
+/// [`scene::BRIGHTNESS_UNDER_TEXT`]); while it is hidden, they are drawn at full brightness. Read
+/// at each frame. (xiu-scheme's interface at 7519b3e, which this plug-in builds against, has no
+/// word for it: Xiu 0.22.6 calls this from its painter before every frame it draws.)
 pub fn set_text_shown(shown: bool) {
     TEXT_SHOWN.store(shown, Ordering::Relaxed);
 }
 
-/// What [`set_text_shown`] said last (true until it is called).
+/// What [`set_text_shown`] said last (false, the text hidden, until it is called).
 pub fn text_shown() -> bool {
     TEXT_SHOWN.load(Ordering::Relaxed)
 }
