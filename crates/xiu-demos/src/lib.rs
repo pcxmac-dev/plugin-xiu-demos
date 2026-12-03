@@ -38,9 +38,19 @@ pub fn register(registry: &mut xiu_scheme::Registry) {
     registry.add(scene::entry());
 }
 
-/// Whether the shell's text is shown over the schemes now: hidden until Xiu says otherwise, as
-/// Xiu starts with its terminal overlay hidden (0.22.4 on).
-static TEXT_SHOWN: AtomicBool = AtomicBool::new(false);
+/// Whether the shell's text is shown over the schemes before Xiu first says: hidden, as Xiu starts
+/// with its terminal overlay hidden (0.22.4 on).
+pub const TEXT_SHOWN_AT_START: bool = false;
+
+/// Whether the shell's text is shown over the schemes now.
+static TEXT_SHOWN: AtomicBool = AtomicBool::new(TEXT_SHOWN_AT_START);
+
+/// Held by the tests that set [`TEXT_SHOWN`], one process-wide value, so they do not race.
+#[cfg(test)]
+pub(crate) fn text_shown_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Tells the schemes whether Xiu's text (its terminal overlay) is shown over them: while it is,
 /// they keep down what would make it hard to read (the ball and the cube's ripples are dimmed,
@@ -65,5 +75,18 @@ mod tests {
         let r = Registry::new().with(super::register);
         assert_eq!(r.default_name(), Some("mystify"));
         assert_eq!(r.names()[0].1, super::scene::DESCRIPTION);
+    }
+
+    #[test]
+    fn the_text_is_hidden_until_xiu_says_otherwise() {
+        // as Xiu starts, its overlay hidden: the ball and the ripples at full brightness
+        const { assert!(!super::TEXT_SHOWN_AT_START) };
+        let _held = super::text_shown_lock();
+        let before = super::text_shown();
+        super::set_text_shown(true);
+        assert!(super::text_shown());
+        super::set_text_shown(false);
+        assert!(!super::text_shown());
+        super::set_text_shown(before);
     }
 }

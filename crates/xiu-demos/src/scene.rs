@@ -76,6 +76,20 @@ pub fn ripple_strength(text_shown: bool) -> f64 {
 /// An error scope's answer, still to come (WebGPU answers later; wgpu-core at once).
 type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
+/// What a frame writes to the GPU, all made on the CPU ([`Scene::written`]): testable without one.
+pub struct Written {
+    /// Mystify's lines as triangles in clip space.
+    pub lines: Vec<f32>,
+    /// The ripples' grid, the five faces behind the ball first.
+    pub grid: Vec<f32>,
+    /// How many of `grid`'s vertices are behind the ball.
+    pub behind: u32,
+    /// The ball's uniform.
+    pub ball: Vec<f32>,
+    /// The grid's uniform.
+    pub grid_uniform: Vec<f32>,
+}
+
 /// The scene: its motion (pure, testable without a GPU) and what it draws with once given one.
 pub struct Scene {
     mystify: Mystify,
@@ -248,6 +262,24 @@ impl Scene {
         .collect()
     }
 
+    /// What the next frame writes for a target (sRGB or not), the CPU half of
+    /// [`Scheme::prepare`]: Mystify's lines mapped to clip space on the scene's own viewport (the
+    /// size they bounce in, the surface's physical size), the ripples, and the uniforms with what
+    /// Xiu said last of its text ([`crate::text_shown`], read here at every frame).
+    pub fn written(&mut self, srgb: bool) -> Written {
+        self.text_shown = crate::text_shown();
+        let size = self.viewport.size;
+        let scale = self.viewport.scale.clamp(1.0, 4.0) as f32;
+        let (grid, behind) = self.ripples.vertices(self.time, &self.space);
+        Written {
+            lines: lines::triangles(&self.segments(), LINE_PX * scale, size, srgb),
+            grid,
+            behind,
+            ball: self.ball_uniform(srgb, self.text_shown),
+            grid_uniform: self.grid_uniform(srgb, self.text_shown),
+        }
+    }
+
     /// Asks the GPU's pending answers once: a failure there (a shader the driver refused) drops
     /// what the scene draws with, so it draws nothing rather than something broken.
     fn check(&mut self) {
@@ -323,17 +355,12 @@ impl Scheme for Scene {
         if !self.checks.is_empty() {
             self.check();
         }
-        let Some(parts) = &self.parts else { return };
-        let srgb = parts.srgb;
-        self.text_shown = crate::text_shown();
-        let size = self.viewport.size;
-        let scale = self.viewport.scale.clamp(1.0, 4.0) as f32;
-        let line_floats = lines::triangles(&self.segments(), LINE_PX * scale, size, srgb);
-        let (grid_floats, behind) = self.ripples.vertices(self.time, &self.space);
-        let ball = self.ball_uniform(srgb, self.text_shown);
-        let grid = self.grid_uniform(srgb, self.text_shown);
+        let Some(srgb) = self.parts.as_ref().map(|parts| parts.srgb) else {
+            return;
+        };
+        let written = self.written(srgb);
         if let Some(parts) = &mut self.parts {
-            parts.write(gpu, &line_floats, &grid_floats, behind, &ball, &grid);
+            parts.write(gpu, &written);
         }
     }
 
@@ -528,24 +555,16 @@ impl Parts {
         }
     }
 
-    fn write(
-        &mut self,
-        gpu: &Gpu<'_>,
-        lines: &[f32],
-        grid: &[f32],
-        behind: u32,
-        ball: &[f32],
-        grid_uniform: &[f32],
-    ) {
-        self.line_buffer.write(gpu, lines);
-        self.line_vertices = (lines.len() / lines::VERTEX_FLOATS) as u32;
-        self.grid_buffer.write(gpu, grid);
-        self.grid_vertices = (grid.len() / ripple::VERTEX_FLOATS) as u32;
-        self.grid_behind = behind;
+    fn write(&mut self, gpu: &Gpu<'_>, written: &Written) {
+        self.line_buffer.write(gpu, &written.lines);
+        self.line_vertices = (written.lines.len() / lines::VERTEX_FLOATS) as u32;
+        self.grid_buffer.write(gpu, &written.grid);
+        self.grid_vertices = (written.grid.len() / ripple::VERTEX_FLOATS) as u32;
+        self.grid_behind = written.behind;
         gpu.queue
-            .write_buffer(&self.ball_uniform, 0, &as_bytes(ball));
+            .write_buffer(&self.ball_uniform, 0, &as_bytes(&written.ball));
         gpu.queue
-            .write_buffer(&self.grid_uniform, 0, &as_bytes(grid_uniform));
+            .write_buffer(&self.grid_uniform, 0, &as_bytes(&written.grid_uniform));
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, ball: bool) {
@@ -734,6 +753,7 @@ mod tests {
         assert_eq!(s.ball_uniform(false, false)[7], BRIGHTNESS_FULL);
         const { assert!(BRIGHTNESS_UNDER_TEXT <= crate::mystify::BRIGHTNESS) };
         // the scene follows what Xiu says, read at each frame
+        let _held = crate::text_shown_lock();
         let before = crate::text_shown();
         crate::set_text_shown(false);
         assert!(!crate::text_shown());
@@ -837,10 +857,48 @@ mod tests {
         }
     }
 
+    /// The extremes, in clip space, of the lines the frames write over `seconds` at 60 a second.
+    fn written_extremes(s: &mut Scene, seconds: f64) -> ((f32, f32), (f32, f32)) {
+        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for _ in 0..(seconds * 60.0) as usize {
+            s.update(1.0 / 60.0);
+            let w = s.written(false);
+            for c in w.lines.chunks(lines::VERTEX_FLOATS) {
+                lo = (lo.0.min(c[0]), lo.1.min(c[1]));
+                hi = (hi.0.max(c[0]), hi.1.max(c[1]));
+            }
+        }
+        (lo, hi)
+    }
+
+    /// The clip-space extremes `lo`..`hi` reach within a pixel of each edge of a surface of `size`
+    /// and pass it by no more than the line's half width at `scale`.
+    fn reach_every_edge(size: (u32, u32), scale: f64, lo: (f32, f32), hi: (f32, f32)) {
+        // a pixel is 2 / size wide in clip space
+        let (px, py) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
+        assert!(
+            lo.0 < -1.0 + px && hi.0 > 1.0 - px,
+            "{size:?} at {scale}: x {lo:?} {hi:?}"
+        );
+        assert!(
+            lo.1 < -1.0 + py && hi.1 > 1.0 - py,
+            "{size:?} at {scale}: y {lo:?} {hi:?}"
+        );
+        let reach = LINE_PX * scale.clamp(1.0, 4.0) as f32;
+        assert!(
+            lo.0 > -1.0 - reach * px && hi.0 < 1.0 + reach * px,
+            "{size:?} at {scale}: x past the edge {lo:?} {hi:?}"
+        );
+        assert!(
+            lo.1 > -1.0 - reach * py && hi.1 < 1.0 + reach * py,
+            "{size:?} at {scale}: y past the edge {lo:?} {hi:?}"
+        );
+    }
+
     #[test]
-    fn the_lines_drawn_at_an_edge_cover_its_last_pixel_in_clip_space() {
-        // a corner at the last pixel is drawn to the surface's edge in clip space (the quad
-        // around the pixel's centre), on the surface's own size, at any scale
+    fn the_lines_a_frame_writes_reach_every_edge_of_the_surface_in_clip_space() {
+        // what prepare writes (Scene::written), mapped on the size the scene was given: a corner
+        // at the last pixel is drawn to the surface's edge (the quad around the pixel's centre)
         for (size, scale) in [
             ((1455, 1298), 1.25),
             ((1280, 720), 1.0),
@@ -848,29 +906,51 @@ mod tests {
         ] {
             let mut s = Scene::new(SEED);
             s.resize(Viewport { size, scale });
-            let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
-            for _ in 0..(90 * 60) {
-                s.update(1.0 / 60.0);
-                let v = lines::triangles(&s.segments(), LINE_PX * scale as f32, size, false);
-                for c in v.chunks(lines::VERTEX_FLOATS) {
-                    lo = (lo.0.min(c[0]), lo.1.min(c[1]));
-                    hi = (hi.0.max(c[0]), hi.1.max(c[1]));
-                }
-            }
-            // a pixel is 2 / size wide in clip space: the lines reach within one of each edge
-            let (px, py) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
-            assert!(
-                lo.0 < -1.0 + px && hi.0 > 1.0 - px,
-                "{size:?} x {lo:?} {hi:?}"
-            );
-            assert!(
-                lo.1 < -1.0 + py && hi.1 > 1.0 - py,
-                "{size:?} y {lo:?} {hi:?}"
-            );
-            // and past it by no more than the line's half width
-            let reach = LINE_PX * scale as f32;
-            assert!(lo.0 > -1.0 - reach * px && hi.0 < 1.0 + reach * px);
+            let (lo, hi) = written_extremes(&mut s, 90.0);
+            reach_every_edge(size, scale, lo, hi);
         }
+    }
+
+    #[test]
+    fn after_resizes_the_lines_a_frame_writes_reach_the_new_edges() {
+        // started small (the page before its layout), then the user's browser, then smaller: the
+        // frames write on the size they were last given, never an older one
+        let mut s = Scene::new(SEED);
+        s.resize(Viewport {
+            size: (900, 600),
+            scale: 1.0,
+        });
+        written_extremes(&mut s, 5.0);
+        for (size, scale) in [((1455, 1298), 1.25), ((1280, 720), 1.0), ((640, 360), 2.0)] {
+            s.resize(Viewport { size, scale });
+            let (lo, hi) = written_extremes(&mut s, 90.0);
+            reach_every_edge(size, scale, lo, hi);
+        }
+    }
+
+    #[test]
+    fn what_a_frame_writes_follows_whether_xiu_shows_its_text() {
+        // read at every frame (Scene::written): the ball and the ripples dimmed while Xiu says its
+        // text is shown, at full brightness while it is hidden, on either kind of target
+        let _held = crate::text_shown_lock();
+        let before = crate::text_shown();
+        let mut s = scene((1455, 1298));
+        s.update(1.0);
+        for srgb in [false, true] {
+            for shown in [false, true, false, true] {
+                crate::set_text_shown(shown);
+                let w = s.written(srgb);
+                assert_eq!(w.ball[7], brightness(shown), "the ball, {shown}");
+                assert_eq!(
+                    w.grid_uniform[7],
+                    ripple_strength(shown) as f32,
+                    "the ripples, {shown}"
+                );
+                assert_eq!(w.ball, s.ball_uniform(srgb, shown));
+                assert_eq!(w.grid_uniform, s.grid_uniform(srgb, shown));
+            }
+        }
+        crate::set_text_shown(before);
     }
 
     #[test]

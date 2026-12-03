@@ -9,17 +9,24 @@ liminal-xiu's `xiu/crates/xiu-scheme` at 7519b3e8: nothing in the interface chan
   (`BRIGHTNESS_UNDER_TEXT`, was 0.55, which a review measured at only 2.4 to 2.9:1 for the text against the ball), and
   the cube's ripples are dimmed the same way (their strength times the same factor, `scene::ripple_strength`). With the
   text hidden, as Xiu starts, both are at full brightness.
-- **Hidden until told**: `set_text_shown` now starts false (the text hidden), as Xiu 0.22.4 and later start with their
-  overlay hidden; Xiu 0.22.6 sets it every frame.
+- **Hidden until told**: `set_text_shown` now starts false (`TEXT_SHOWN_AT_START`, the text hidden), as Xiu 0.22.4
+  and later start with their overlay hidden; Xiu 0.22.6 sets it every frame.
+- **What a frame writes, testable without a GPU**: `Scene::written` is `prepare`'s CPU half (Mystify's lines in clip
+  space on the scene's own viewport, the ripples, and both uniforms with `text_shown()` read at that frame); `prepare`
+  only hands it to the GPU. Tests hold it after resizes and after `set_text_shown`, so writing the grid's uniform
+  as if the text were hidden, not reading `text_shown()`, or mapping the lines on another size each fail one; a
+  `TEXT_SHOWN_AT_START` of true does not build. The tests that set the one process-wide value hold a lock.
 - **The edges, tested at any scale** (the user, watching Xiu in a browser at device scale 1.25: "where the lines are
   bouncing, they don't reach the limit of the blackness"): Mystify's polygons bounce in the surface's physical pixels,
-  the size the scheme is given, and the lines are drawn on that same size, so there was no bound to correct here.
-  New tests hold it: over 90 s the lines reach the last pixel on every side, and never pass it, at 1455x1298 (1.25),
+  the size the scheme is given, and the lines are drawn on that same size, so there was no bound to correct here. New
+  tests hold it: over 90 s the lines reach the last pixel on every side, and never pass it, at 1455x1298 (1.25),
   1280x720, 2560x1440 (2), 1001x892 (0.859) and 640x1138 (1.5); after a resize (900x600, then 1455x1298, then 640x360)
-  they reach the new edges and only those; in clip space they cover the last pixel's centre on each side; the cube's
-  front face is the window and the ball's pixel a physical one at any scale, and the ball touches all six faces. Each
-  test fails with the bound made wrong on purpose (the logical size, a stale size after a resize, a bounce at 86% of
-  the width, the ball's pixel in logical pixels).
+  they reach the new edges and only those; what the frames write (`Scene::written`) reaches the edges in clip space,
+  within a pixel and past them by no more than the line's half width, at 1455x1298, 1280x720 and 2560x1440 and after
+  resizes (900x600, then 1455x1298, 1280x720 and 640x360 at scale 2); the cube's front face is the window and the ball's
+  pixel a physical one at any scale, and the ball touches all six faces. Each test fails with the bound made wrong on
+  purpose (the logical size, a stale size after a resize, a bounce at 86% of the width, the ball's pixel in logical
+  pixels).
 
 ## 0.1.0 (2026-12-03)
 
