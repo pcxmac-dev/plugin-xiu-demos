@@ -1,4 +1,4 @@
-// The ball (scene.rs): a padded leather ball, its surface displaced (shape.rs: the same function on
+// The ball (ball_scheme.rs): a padded leather ball, its surface displaced (shape.rs: the same function on
 // the CPU). Each panel is pillowed, its crown on the outer sphere and its sides falling towards its
 // seams; along every seam the surface dips into a narrow groove where the stitches are. So its
 // outline is gently scalloped where seams cross it, and the light follows the shape.

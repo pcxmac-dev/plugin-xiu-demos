@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0 (2026-12-03)
+
+Two schemes (the user, 2026-12-03: "then lets split the ball from mystify and have them as two schemes", "lets have the
+ball as the first scheme"). Still against liminal-xiu's `xiu/crates/xiu-scheme` at 7519b3e8 (the interface unchanged:
+liminal-xiu needs only the new `rev`). No new dependency.
+
+- **`ball`, first and the default** (`ball_scheme.rs`, was `scene.rs`): the ball, its light, the invisible cube and its
+  ripples, on black, as 0.2.0 drew them; the 0.4 dimming under Xiu's text, the quality controller and the host's
+  refresh (`set_refresh`) as they were. Its numbers are its own: `ball_scheme::numbers(seed)`, a fork of the seed's
+  stream, from which the ball's start and then the light's phases are forked (0.2.0 forked them after Mystify's, so a
+  seed's ball now starts elsewhere; the light test adds seed 52, the one of 1 to 120 that brings the light closest to
+  the ball, 1.63 radii, as seed 14 did before).
+- **`mystify`, second** (`mystify_scheme.rs`): Mystify's lines alone, as Xiu drew them from 0.22.0 to 0.22.3 (the
+  seed's first numbers), one pipeline and one buffer, the same whether the text is shown or not.
+- **Nothing of the other's cost**: each scheme makes, writes and draws only its own parts (no ball shader under
+  `mystify`, no line updates under `ball`), and the host drops the one before at a switch. What both draw with is
+  `gpu.rs` (`OnGpu`: parts made inside error scopes and dropped if the GPU refuses them; `Growing`; `uniform`;
+  `pipeline`). `Scene::set_mystify` is gone.
+- **Tests**: 105 in all with the six WebGL2 ones (0.2.0: 97): the registry's order and each entry's scheme, the ball's
+  own numbers (none of them one of Mystify's), its quality hearing the host's refresh, Mystify's scheme drawing exactly
+  Mystify's lines, to every edge at any size, scale and after resizes, the same under the text, its lines' width at
+  each scale, the error scopes' late answers (now `gpu.rs`'s).
+- **`examples/shots.rs`**: `scheme-ball.png` and `scheme-mystify.png` drawn through xiu-scheme's host, chosen by name;
+  `switch-to-mystify.png` and `switch-to-ball.png`, a host switched after 6 s beside the other scheme alone (no pixel
+  differs); Mystify every 1.5 s; the lone hits searched for ten minutes (the ball's new start has no lone floor hit in
+  the first four); `--bench --scheme NAME`. On the RTX 5090 Laptop GPU at 3840x2160 with Vulkan, more than a clear:
+  `ball` 0.27 ms, `mystify` 0.05 ms.
+
 ## 0.2.0 (2026-12-03)
 
 The ball under a moving light, traced per pixel (the user, 2026-12-03: "also to the soccer ball, lets use a moving

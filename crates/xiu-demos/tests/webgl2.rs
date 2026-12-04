@@ -11,8 +11,8 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 fn shaders() -> [(&'static str, &'static str); 3] {
     [
         ("lines.wgsl", xiu_demos::lines::SHADER),
-        ("grid.wgsl", xiu_demos::scene::GRID_SHADER),
-        ("ball.wgsl", xiu_demos::scene::BALL_SHADER),
+        ("grid.wgsl", xiu_demos::ball_scheme::GRID_SHADER),
+        ("ball.wgsl", xiu_demos::ball_scheme::BALL_SHADER),
     ]
 }
 
@@ -84,7 +84,7 @@ fn every_shader_is_written_as_glsl_es_3_for_webgl2() {
 
 #[test]
 fn the_ball_reads_its_32_panels_from_a_uniform_block_small_enough_for_webgl2() {
-    let [vs, fs] = glsl_es_300("ball.wgsl", xiu_demos::scene::BALL_SHADER)
+    let [vs, fs] = glsl_es_300("ball.wgsl", xiu_demos::ball_scheme::BALL_SHADER)
         .try_into()
         .unwrap();
     assert!(fs.contains("uniform Ball_block"), "{fs}");
@@ -92,15 +92,15 @@ fn the_ball_reads_its_32_panels_from_a_uniform_block_small_enough_for_webgl2() {
     assert!(vs.contains("gl_VertexID"));
     // WebGL2's smallest uniform block is 16 KiB; the ball's is 720 bytes (0.1.1's 656, then the
     // light, the lamp, the quality's counts and weights)
-    assert_eq!(xiu_demos::scene::BALL_FLOATS * 4, 720);
-    const { assert!(xiu_demos::scene::BALL_FLOATS * 4 <= 16 * 1024) };
+    assert_eq!(xiu_demos::ball_scheme::BALL_FLOATS * 4, 720);
+    const { assert!(xiu_demos::ball_scheme::BALL_FLOATS * 4 <= 16 * 1024) };
 }
 
 #[test]
 fn the_ball_computes_its_skin_at_one_place_and_takes_no_derivatives() {
     // one copy of the surface's radius in the compiled code (FXC, under WebGL2 on Windows,
     // inlines every call), and no derivative anywhere, so the trace's loops may end per pixel
-    let source = xiu_demos::scene::BALL_SHADER;
+    let source = xiu_demos::ball_scheme::BALL_SHADER;
     let code: String = source
         .lines()
         .map(|l| l.split("//").next().unwrap_or(""))
@@ -123,7 +123,7 @@ fn the_ball_computes_its_skin_at_one_place_and_takes_no_derivatives() {
 
 #[test]
 fn the_grid_takes_its_lines_widths_from_derivatives() {
-    let [_, fs] = glsl_es_300("grid.wgsl", xiu_demos::scene::GRID_SHADER)
+    let [_, fs] = glsl_es_300("grid.wgsl", xiu_demos::ball_scheme::GRID_SHADER)
         .try_into()
         .unwrap();
     assert!(fs.contains("fwidth"), "{fs}");
@@ -131,7 +131,7 @@ fn the_grid_takes_its_lines_widths_from_derivatives() {
 
 /// The ball shader's code without its comments.
 fn ball_code() -> String {
-    xiu_demos::scene::BALL_SHADER
+    xiu_demos::ball_scheme::BALL_SHADER
         .lines()
         .map(|l| l.split("//").next().unwrap_or(""))
         .collect::<Vec<_>>()
@@ -140,7 +140,7 @@ fn ball_code() -> String {
 
 #[test]
 fn the_balls_uniform_is_laid_out_in_the_shader_as_the_scene_packs_it() {
-    let source = xiu_demos::scene::BALL_SHADER;
+    let source = xiu_demos::ball_scheme::BALL_SHADER;
     let module = naga::front::wgsl::parse_str(source).unwrap();
     let (members, span) = module
         .types
@@ -170,17 +170,17 @@ fn the_balls_uniform_is_laid_out_in_the_shader_as_the_scene_packs_it() {
         .collect();
     want.push((
         "panels".to_string(),
-        (xiu_demos::scene::BALL_PANELS_AT * 4) as u32,
+        (xiu_demos::ball_scheme::BALL_PANELS_AT * 4) as u32,
     ));
     assert_eq!(laid, want);
-    assert_eq!(xiu_demos::scene::BALL_PANELS_AT, 52);
-    assert_eq!(span as usize, xiu_demos::scene::BALL_FLOATS * 4);
+    assert_eq!(xiu_demos::ball_scheme::BALL_PANELS_AT, 52);
+    assert_eq!(span as usize, xiu_demos::ball_scheme::BALL_FLOATS * 4);
 }
 
 #[test]
 fn the_shaders_trace_is_its_cpu_twins() {
     use xiu_demos::trace;
-    let source = xiu_demos::scene::BALL_SHADER;
+    let source = xiu_demos::ball_scheme::BALL_SHADER;
     let module = naga::front::wgsl::parse_str(source).unwrap();
     let constant = |name: &str| -> f64 {
         let (_, c) = module

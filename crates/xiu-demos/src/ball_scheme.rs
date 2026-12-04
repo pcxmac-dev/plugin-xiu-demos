@@ -1,24 +1,25 @@
-//! The "mystify" scheme: Mystify's lines across the window as before (0.22.0), and behind the
-//! window an invisible cube whose front face is the window itself, with a padded soccer ball
-//! bouncing about inside it. The cube shows only where the ball hits it: the grid of lines its
-//! faces are made of lights up there in waves, as a drop of water lights a pond.
+//! The `ball` scheme (0.3.0: its own scheme, and Xiu's default; the user, 2026-12-03: "then lets
+//! split the ball from mystify and have them as two schemes", "lets have the ball as the first
+//! scheme"): behind the window an invisible cube whose front face is the window itself, with a
+//! padded soccer ball bouncing about inside it under a light that moves in the cube, on black. The
+//! cube shows only where the ball hits it: the grid of lines its faces are made of lights up there
+//! in waves, as a drop of water lights a pond.
 //!
-//! Drawn back to front in the frame's first pass, so no depth buffer is needed: Mystify's lines,
-//! the waves on the five faces behind the ball, the ball, then the waves on the front face (the
-//! window, which is in front of it). The box is convex and the camera looks in through its front,
-//! so every point of the five faces behind is where a ray leaves the box: always behind the ball.
-
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+//! Its own scene: its numbers from a fork of the seed's stream of its own ([`numbers`]), the ball's
+//! and the grid's pipelines and uniforms, the ball's quality controller. Nothing of Mystify's lines
+//! is made, moved or drawn here.
+//!
+//! Drawn back to front in the frame's first pass, so no depth buffer is needed: the waves on the
+//! five faces behind the ball, the ball, then the waves on the front face (the window, which is in
+//! front of it). The box is convex and the camera looks in through its front, so every point of
+//! the five faces behind is where a ray leaves the box: always behind the ball.
 
 use xiu_scheme::{Entry, Gpu, Rng, Scheme, Theme, Viewport};
 
 use crate::ball::{Ball, Impact, Start};
+use crate::gpu::{self, Growing, OnGpu};
 use crate::light::{self, Light};
-use crate::lines::{self, Segment};
 use crate::math::V3;
-use crate::mystify::{LINE_PX, Mystify};
 use crate::quality::{self, Quality};
 use crate::ripple::{self, Ripple, Ripples};
 use crate::shape;
@@ -27,10 +28,10 @@ use crate::telstar::{self, Panel};
 use crate::trace;
 
 /// The scheme's name, as `scheme set` takes it.
-pub const NAME: &str = "mystify";
+pub const NAME: &str = "ball";
 
 /// What `scheme list` says of it.
-pub const DESCRIPTION: &str = "Mystify's lines, and a padded soccer ball bouncing in an invisible cube that ripples where it hits";
+pub const DESCRIPTION: &str = "A padded soccer ball bouncing in an invisible cube that ripples where it hits, lit by a light moving inside it";
 
 /// How bright the ball and the cube's ripples are drawn: as lit while nothing is over them, and
 /// dimmed while the shell's text is shown over them, so the text stays easy to read (0.1.1: 0.4;
@@ -53,6 +54,9 @@ pub const BALL_PANELS_AT: usize = 13 * 4;
 /// Floats in the grid's uniform: 4 vectors.
 pub const GRID_FLOATS: usize = 16;
 
+pub const GRID_SHADER: &str = include_str!("shaders/grid.wgsl");
+pub const BALL_SHADER: &str = include_str!("shaders/ball.wgsl");
+
 /// The scheme's entry for the registry.
 pub fn entry() -> Entry {
     Entry {
@@ -64,6 +68,13 @@ pub fn entry() -> Entry {
 
 fn make(seed: u64) -> Box<dyn Scheme> {
     Box::new(Scene::new(seed))
+}
+
+/// The scheme's own numbers for `seed`: a fork of the seed's stream (so nothing it draws is a
+/// number Mystify draws from the seed itself), from which the ball's start and then the light's
+/// phases are forked in turn ([`Scene::new`]).
+pub fn numbers(seed: u64) -> Rng {
+    Rng::new(seed).fork()
 }
 
 /// How bright the ball is drawn with the shell's text shown over it or not.
@@ -81,13 +92,8 @@ pub fn ripple_strength(text_shown: bool) -> f64 {
     ripple::STRENGTH * f64::from(brightness(text_shown))
 }
 
-/// An error scope's answer, still to come (WebGPU answers later; wgpu-core at once).
-type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
-
 /// What a frame writes to the GPU, all made on the CPU ([`Scene::written`]): testable without one.
 pub struct Written {
-    /// Mystify's lines as triangles in clip space.
-    pub lines: Vec<f32>,
     /// The ripples' grid, the five faces behind the ball first.
     pub grid: Vec<f32>,
     /// How many of `grid`'s vertices are behind the ball.
@@ -100,8 +106,6 @@ pub struct Written {
 
 /// The scene: its motion (pure, testable without a GPU) and what it draws with once given one.
 pub struct Scene {
-    mystify: Mystify,
-    show_mystify: bool,
     start: Start,
     ball: Option<Ball>,
     /// The light moving in the box (0.2.0).
@@ -119,23 +123,17 @@ pub struct Scene {
     half_seam: f64,
     /// Whether the shell's text was shown over the scheme at the last frame.
     text_shown: bool,
-    parts: Option<Parts>,
-    /// What the GPU said of the pipelines, if it has not said yet.
-    checks: Vec<Check>,
+    gpu: OnGpu<Parts>,
 }
 
 impl Scene {
-    /// The scene for `seed`: Mystify's polygons from its first numbers (as Xiu drew them before),
-    /// the ball's start from a stream of its own.
+    /// The scene for `seed`: the ball's start, then the light's phases, each from a fork of the
+    /// scheme's own numbers ([`numbers`]).
     pub fn new(seed: u64) -> Scene {
-        let mut rng = Rng::new(seed);
-        let mystify = Mystify::new(&mut rng);
+        let mut rng = numbers(seed);
         let start = Start::new(&mut rng.fork());
-        // after the ball's: Mystify's numbers and the ball's start as 0.1.1 drew them
         let light = Light::new(&mut rng.fork());
         Scene {
-            mystify,
-            show_mystify: true,
             start,
             ball: None,
             light,
@@ -156,8 +154,7 @@ impl Scene {
             panels: telstar::panels(),
             half_seam: telstar::half_seam(&telstar::corners()),
             text_shown: crate::text_shown(),
-            parts: None,
-            checks: Vec::new(),
+            gpu: OnGpu::new(NAME),
         }
     }
 
@@ -201,27 +198,13 @@ impl Scene {
         self.quality.pin(level);
     }
 
-    /// Whether Mystify's lines are drawn (always in Xiu; pictures of the ball alone leave them out).
-    pub fn set_mystify(&mut self, shown: bool) {
-        self.show_mystify = shown;
-    }
-
     pub fn ripples(&self) -> &[Ripple] {
         self.ripples.list()
     }
 
     /// Whether the scheme can draw: made on the GPU, and nothing failed there.
     pub fn ready(&self) -> bool {
-        self.parts.is_some()
-    }
-
-    /// The lines drawn flat on the screen now: Mystify's (the cube has none of its own).
-    pub fn segments(&self) -> Vec<Segment> {
-        if self.show_mystify {
-            self.mystify.frame(self.time, self.viewport.size)
-        } else {
-            Vec::new()
-        }
+        self.gpu.ready()
     }
 
     /// The ball's uniform for a target (sRGB or not), with the shell's text shown over it or not:
@@ -326,43 +309,16 @@ impl Scene {
     }
 
     /// What the next frame writes for a target (sRGB or not), the CPU half of
-    /// [`Scheme::prepare`]: Mystify's lines mapped to clip space on the scene's own viewport (the
-    /// size they bounce in, the surface's physical size), the ripples, and the uniforms with what
-    /// Xiu said last of its text ([`crate::text_shown`], read here at every frame).
+    /// [`Scheme::prepare`]: the ripples, and the uniforms with what Xiu said last of its text
+    /// ([`crate::text_shown`], read here at every frame).
     pub fn written(&mut self, srgb: bool) -> Written {
         self.text_shown = crate::text_shown();
-        let size = self.viewport.size;
-        let scale = self.viewport.scale.clamp(1.0, 4.0) as f32;
         let (grid, behind) = self.ripples.vertices(self.time, &self.space);
         Written {
-            lines: lines::triangles(&self.segments(), LINE_PX * scale, size, srgb),
             grid,
             behind,
             ball: self.ball_uniform(srgb, self.text_shown),
             grid_uniform: self.grid_uniform(srgb, self.text_shown),
-        }
-    }
-
-    /// Asks the GPU's pending answers once: a failure there (a shader the driver refused) drops
-    /// what the scene draws with, so it draws nothing rather than something broken.
-    fn check(&mut self) {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut failed = None;
-        self.checks
-            .retain_mut(|check| match check.as_mut().poll(&mut cx) {
-                Poll::Ready(Some(error)) => {
-                    failed = Some(error);
-                    false
-                }
-                Poll::Ready(None) => false,
-                Poll::Pending => true,
-            });
-        if let Some(error) = failed {
-            log::error!(
-                "the {NAME} scheme could not be made on this GPU, so it draws nothing: {error}"
-            );
-            self.parts = None;
-            self.checks.clear();
         }
     }
 }
@@ -378,14 +334,7 @@ impl Scheme for Scene {
 
     fn init(&mut self, gpu: &Gpu<'_>, theme: &Theme) {
         self.theme = *theme;
-        // what goes wrong making the pipelines (a shader this driver will not take) is caught
-        // here, not left to the device's handler, which would end Xiu
-        let internal = gpu.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let parts = Parts::new(gpu);
-        self.checks = vec![Box::pin(validation.pop()), Box::pin(internal.pop())];
-        self.parts = Some(parts);
-        self.check();
+        self.gpu.make(gpu, Parts::new);
     }
 
     fn resize(&mut self, viewport: Viewport) {
@@ -422,70 +371,26 @@ impl Scheme for Scene {
     }
 
     fn prepare(&mut self, gpu: &Gpu<'_>) {
-        if !self.checks.is_empty() {
-            self.check();
-        }
-        let Some(srgb) = self.parts.as_ref().map(|parts| parts.srgb) else {
+        self.gpu.check();
+        let Some(srgb) = self.gpu.get().map(|parts| parts.srgb) else {
             return;
         };
         let written = self.written(srgb);
-        if let Some(parts) = &mut self.parts {
+        if let Some(parts) = self.gpu.get_mut() {
             parts.write(gpu, &written);
         }
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some(parts) = &self.parts {
+        if let Some(parts) = self.gpu.get() {
             parts.draw(pass, self.ball.is_some());
         }
     }
 }
 
-/// A vertex buffer that grows (to the next power of two) when what it holds outgrows it.
-struct Growing {
-    label: &'static str,
-    buffer: wgpu::Buffer,
-}
-
-impl Growing {
-    fn new(device: &wgpu::Device, label: &'static str, bytes: u64) -> Growing {
-        Growing {
-            label,
-            buffer: Growing::make(device, label, bytes),
-        }
-    }
-
-    fn make(device: &wgpu::Device, label: &'static str, bytes: u64) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: bytes.max(256).next_power_of_two(),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    fn write(&mut self, gpu: &Gpu<'_>, floats: &[f32]) {
-        if floats.is_empty() {
-            return;
-        }
-        let bytes = as_bytes(floats);
-        if bytes.len() as u64 > self.buffer.size() {
-            self.buffer = Growing::make(gpu.device, self.label, bytes.len() as u64);
-        }
-        gpu.queue.write_buffer(&self.buffer, 0, &bytes);
-    }
-}
-
-fn as_bytes(floats: &[f32]) -> Vec<u8> {
-    floats.iter().flat_map(|f| f.to_le_bytes()).collect()
-}
-
-/// What the scene draws with on the GPU.
+/// What the scene draws with on the GPU: the grid's and the ball's pipelines and uniforms.
 struct Parts {
     srgb: bool,
-    lines: wgpu::RenderPipeline,
-    line_buffer: Growing,
-    line_vertices: u32,
     grid: wgpu::RenderPipeline,
     grid_buffer: Growing,
     grid_uniform: wgpu::Buffer,
@@ -497,106 +402,17 @@ struct Parts {
     ball_group: wgpu::BindGroup,
 }
 
-/// A uniform buffer of `floats` floats with its bind group (binding 0, seen by both stages).
-fn uniform(
-    device: &wgpu::Device,
-    label: &'static str,
-    floats: usize,
-) -> (wgpu::Buffer, wgpu::BindGroupLayout, wgpu::BindGroup) {
-    let size = (floats * 4) as u64;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(label),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: wgpu::BufferSize::new(size),
-            },
-            count: None,
-        }],
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout: &layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
-    });
-    (buffer, layout, group)
-}
-
-/// A pipeline drawing premultiplied colour over what is there, with one bind group.
-fn pipeline(
-    gpu: &Gpu<'_>,
-    label: &'static str,
-    source: &'static str,
-    group: &wgpu::BindGroupLayout,
-    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-) -> wgpu::RenderPipeline {
-    let module = gpu
-        .device
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-    let layout = gpu
-        .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(group)],
-            immediate_size: 0,
-        });
-    gpu.device
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-}
-
-pub const GRID_SHADER: &str = include_str!("shaders/grid.wgsl");
-pub const BALL_SHADER: &str = include_str!("shaders/ball.wgsl");
-
 impl Parts {
     fn new(gpu: &Gpu<'_>) -> Parts {
         let device = gpu.device;
         let (grid_uniform, grid_layout, grid_group) =
-            uniform(device, "xiu-demos grid", GRID_FLOATS);
+            gpu::uniform(device, "xiu-demos grid", GRID_FLOATS);
         let (ball_uniform, ball_layout, ball_group) =
-            uniform(device, "xiu-demos ball", BALL_FLOATS);
+            gpu::uniform(device, "xiu-demos ball", BALL_FLOATS);
         let grid_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32
         ];
-        let grid = pipeline(
+        let grid = gpu::pipeline(
             gpu,
             "xiu-demos grid",
             GRID_SHADER,
@@ -607,12 +423,9 @@ impl Parts {
                 attributes: &grid_attributes,
             })],
         );
-        let ball = pipeline(gpu, "xiu-demos ball", BALL_SHADER, &ball_layout, &[]);
+        let ball = gpu::pipeline(gpu, "xiu-demos ball", BALL_SHADER, &ball_layout, &[]);
         Parts {
             srgb: gpu.format.is_srgb(),
-            lines: lines::pipeline(device, gpu.format),
-            line_buffer: Growing::new(device, "xiu-demos lines", 32 * 1024),
-            line_vertices: 0,
             grid,
             grid_buffer: Growing::new(device, "xiu-demos grid", 4 * 1024),
             grid_uniform,
@@ -626,23 +439,16 @@ impl Parts {
     }
 
     fn write(&mut self, gpu: &Gpu<'_>, written: &Written) {
-        self.line_buffer.write(gpu, &written.lines);
-        self.line_vertices = (written.lines.len() / lines::VERTEX_FLOATS) as u32;
         self.grid_buffer.write(gpu, &written.grid);
         self.grid_vertices = (written.grid.len() / ripple::VERTEX_FLOATS) as u32;
         self.grid_behind = written.behind;
         gpu.queue
-            .write_buffer(&self.ball_uniform, 0, &as_bytes(&written.ball));
+            .write_buffer(&self.ball_uniform, 0, &gpu::as_bytes(&written.ball));
         gpu.queue
-            .write_buffer(&self.grid_uniform, 0, &as_bytes(&written.grid_uniform));
+            .write_buffer(&self.grid_uniform, 0, &gpu::as_bytes(&written.grid_uniform));
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, ball: bool) {
-        if self.line_vertices > 0 {
-            pass.set_pipeline(&self.lines);
-            pass.set_vertex_buffer(0, self.line_buffer.buffer.slice(..));
-            pass.draw(0..self.line_vertices, 0..1);
-        }
         let grid = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>| {
             if range.is_empty() {
                 return;
@@ -680,19 +486,6 @@ mod tests {
         let made = (e.make)(SEED);
         assert_eq!((made.name(), made.description()), (e.name, e.description));
         assert!(xiu_scheme::valid_name(e.name));
-    }
-
-    #[test]
-    fn its_lines_are_mystifys_as_before_and_the_cube_draws_none() {
-        let mut s = scene((1280, 720));
-        let before = Mystify::new(&mut Rng::new(SEED)).frame(0.0, (1280, 720));
-        assert_eq!(
-            s.segments(),
-            before,
-            "Mystify's polygons, from the seed's first numbers, and nothing else"
-        );
-        s.set_mystify(false);
-        assert!(s.segments().is_empty());
     }
 
     #[test]
@@ -951,143 +744,6 @@ mod tests {
         }
     }
 
-    /// The extremes, in pixels, of every line Mystify draws over `seconds` at 60 frames a second.
-    fn line_extremes(s: &mut Scene, seconds: f64) -> [f32; 4] {
-        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for _ in 0..(seconds * 60.0) as usize {
-            s.update(1.0 / 60.0);
-            for l in s.segments() {
-                for (x, y) in [l.from, l.to] {
-                    b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-                }
-            }
-        }
-        b
-    }
-
-    #[test]
-    fn mystifys_lines_bounce_off_all_four_edges_of_the_surface_at_any_scale() {
-        // the surface's size is in physical pixels at every scale (the user's browser: 1164x1038
-        // CSS px at 1.25, 1455x1298 drawn): the lines reach its last pixel on each side and
-        // never go past it
-        for (size, scale) in [
-            ((1455, 1298), 1.25),
-            ((1280, 720), 1.0),
-            ((2560, 1440), 2.0),
-            ((1001, 892), 0.859),
-            ((640, 1138), 1.5),
-        ] {
-            let mut s = Scene::new(SEED);
-            s.resize(Viewport { size, scale });
-            let [x0, y0, x1, y1] = line_extremes(&mut s, 90.0);
-            let (w, h) = ((size.0 - 1) as f32, (size.1 - 1) as f32);
-            assert!(
-                x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h,
-                "{size:?}: inside"
-            );
-            assert!(
-                x0 < 1.0 && y0 < 1.0 && x1 > w - 1.0 && y1 > h - 1.0,
-                "{size:?} at {scale}: the lines reach x {x0}..{x1}, y {y0}..{y1}"
-            );
-        }
-    }
-
-    #[test]
-    fn after_a_resize_the_lines_bounce_off_the_new_edges_and_never_the_old_ones() {
-        // started small (the page before its layout, a window opened small), then made larger,
-        // then smaller than at first
-        let mut s = Scene::new(SEED);
-        s.resize(Viewport {
-            size: (900, 600),
-            scale: 1.0,
-        });
-        line_extremes(&mut s, 5.0);
-        for (size, scale) in [((1455, 1298), 1.25), ((640, 360), 1.0)] {
-            s.resize(Viewport { size, scale });
-            let [x0, y0, x1, y1] = line_extremes(&mut s, 90.0);
-            let (w, h) = ((size.0 - 1) as f32, (size.1 - 1) as f32);
-            assert!(
-                x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h,
-                "{size:?}: inside"
-            );
-            assert!(
-                x0 < 1.0 && y0 < 1.0 && x1 > w - 1.0 && y1 > h - 1.0,
-                "{size:?}: x {x0}..{x1}, y {y0}..{y1}"
-            );
-        }
-    }
-
-    /// The extremes, in clip space, of the lines the frames write over `seconds` at 60 a second.
-    fn written_extremes(s: &mut Scene, seconds: f64) -> ((f32, f32), (f32, f32)) {
-        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
-        for _ in 0..(seconds * 60.0) as usize {
-            s.update(1.0 / 60.0);
-            let w = s.written(false);
-            for c in w.lines.chunks(lines::VERTEX_FLOATS) {
-                lo = (lo.0.min(c[0]), lo.1.min(c[1]));
-                hi = (hi.0.max(c[0]), hi.1.max(c[1]));
-            }
-        }
-        (lo, hi)
-    }
-
-    /// The clip-space extremes `lo`..`hi` reach within a pixel of each edge of a surface of `size`
-    /// and pass it by no more than the line's half width at `scale`.
-    fn reach_every_edge(size: (u32, u32), scale: f64, lo: (f32, f32), hi: (f32, f32)) {
-        // a pixel is 2 / size wide in clip space
-        let (px, py) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
-        assert!(
-            lo.0 < -1.0 + px && hi.0 > 1.0 - px,
-            "{size:?} at {scale}: x {lo:?} {hi:?}"
-        );
-        assert!(
-            lo.1 < -1.0 + py && hi.1 > 1.0 - py,
-            "{size:?} at {scale}: y {lo:?} {hi:?}"
-        );
-        let reach = LINE_PX * scale.clamp(1.0, 4.0) as f32;
-        assert!(
-            lo.0 > -1.0 - reach * px && hi.0 < 1.0 + reach * px,
-            "{size:?} at {scale}: x past the edge {lo:?} {hi:?}"
-        );
-        assert!(
-            lo.1 > -1.0 - reach * py && hi.1 < 1.0 + reach * py,
-            "{size:?} at {scale}: y past the edge {lo:?} {hi:?}"
-        );
-    }
-
-    #[test]
-    fn the_lines_a_frame_writes_reach_every_edge_of_the_surface_in_clip_space() {
-        // what prepare writes (Scene::written), mapped on the size the scene was given: a corner
-        // at the last pixel is drawn to the surface's edge (the quad around the pixel's centre)
-        for (size, scale) in [
-            ((1455, 1298), 1.25),
-            ((1280, 720), 1.0),
-            ((2560, 1440), 2.0),
-        ] {
-            let mut s = Scene::new(SEED);
-            s.resize(Viewport { size, scale });
-            let (lo, hi) = written_extremes(&mut s, 90.0);
-            reach_every_edge(size, scale, lo, hi);
-        }
-    }
-
-    #[test]
-    fn after_resizes_the_lines_a_frame_writes_reach_the_new_edges() {
-        // started small (the page before its layout), then the user's browser, then smaller: the
-        // frames write on the size they were last given, never an older one
-        let mut s = Scene::new(SEED);
-        s.resize(Viewport {
-            size: (900, 600),
-            scale: 1.0,
-        });
-        written_extremes(&mut s, 5.0);
-        for (size, scale) in [((1455, 1298), 1.25), ((1280, 720), 1.0), ((640, 360), 2.0)] {
-            s.resize(Viewport { size, scale });
-            let (lo, hi) = written_extremes(&mut s, 90.0);
-            reach_every_edge(size, scale, lo, hi);
-        }
-    }
-
     #[test]
     fn what_a_frame_writes_follows_whether_xiu_shows_its_text() {
         // read at every frame (Scene::written): the ball and the ripples dimmed while Xiu says its
@@ -1177,33 +833,50 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_the_gpu_reports_late_drops_the_scheme() {
-        // WebGPU answers an error scope later: the scene asks again at each frame
-        let mut s = scene((640, 360));
-        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
-        let late = answered.clone();
-        s.checks.push(Box::pin(std::future::poll_fn(move |_| {
-            if late.get() {
-                Poll::Ready(None)
-            } else {
-                Poll::Pending
+    fn its_numbers_are_a_fork_of_its_own_and_not_mystifys() {
+        // the ball's start, then the light's phases, each forked from the scheme's own numbers
+        let mut rng = numbers(SEED);
+        let start = Start::new(&mut rng.fork());
+        let s = scene((1280, 720));
+        assert_eq!(*s.ball().unwrap(), Ball::place(&start, s.space()));
+        // nothing it draws is one of the numbers Mystify draws from the seed itself
+        let mut ours = numbers(SEED);
+        let mut theirs = Rng::new(SEED);
+        let ours: Vec<u64> = (0..256).map(|_| ours.next_u64()).collect();
+        let theirs: Vec<u64> = (0..256).map(|_| theirs.next_u64()).collect();
+        assert!(ours.iter().all(|n| !theirs.contains(n)));
+        // another seed, another ball
+        let mut other = Scene::new(SEED ^ 1);
+        other.resize(Viewport {
+            size: (1280, 720),
+            scale: 1.0,
+        });
+        assert_ne!(other.ball().unwrap().centre, s.ball().unwrap().centre);
+    }
+
+    #[test]
+    fn its_quality_hears_the_refresh_the_host_says() {
+        // a 144 Hz display drawn at 72 frames a second: every frame misses a refresh. Told the
+        // refresh, the ball steps its quality down (and, as nothing it does helps here, back up
+        // later); not told, the steady 1/72 s steps look like the refresh itself and nothing is
+        // late
+        let _held = crate::text_shown_lock();
+        let before = crate::refresh();
+        let run = |refresh: Option<f64>| {
+            crate::set_refresh(refresh);
+            let mut s = scene((1280, 720));
+            let mut lowest = 0;
+            for _ in 0..(72 * 8) {
+                s.update(1.0 / 72.0);
+                lowest = lowest.max(s.quality().level());
             }
-        })));
-        s.check();
-        assert_eq!(s.checks.len(), 1, "still waiting");
-        answered.set(true);
-        s.check();
-        assert!(s.checks.is_empty(), "no error: nothing changes");
-        assert!(!s.ready(), "never made on a GPU here");
-        // an error, answered at once or later, ends the asking and leaves nothing to draw with
-        s.checks.push(Box::pin(std::future::pending()));
-        s.checks.push(Box::pin(std::future::ready(Some(
-            wgpu::Error::Validation {
-                source: "a shader the driver refused".into(),
-                description: "refused".into(),
-            },
-        ))));
-        s.check();
-        assert!(s.checks.is_empty() && !s.ready());
+            (lowest, s.quality().refresh())
+        };
+        let told = run(Some(1.0 / 144.0));
+        let untold = run(None);
+        crate::set_refresh(before);
+        assert!(told.0 > 0, "told the refresh: {told:?}");
+        assert_eq!(told.1, Some(1.0 / 144.0));
+        assert_eq!(untold.0, 0, "{untold:?}");
     }
 }

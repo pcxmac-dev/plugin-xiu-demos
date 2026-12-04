@@ -282,8 +282,7 @@ mod tests {
 
     impl Run {
         fn new(seed: u64, aspect: f64) -> Run {
-            let mut rng = Rng::new(seed);
-            let _mystify = crate::mystify::Mystify::new(&mut rng);
+            let mut rng = crate::ball_scheme::numbers(seed);
             let start = Start::new(&mut rng.fork());
             let mut light = Light::new(&mut rng.fork());
             let space = Space::new(aspect);
@@ -330,8 +329,10 @@ mod tests {
     #[test]
     fn the_light_never_enters_the_ball() {
         // ten minutes at 60 Hz for the Xiu seed at five shapes of window, two for twenty others
+        // and for 52, whose ball the light has to make way for closely (0.3.0: the ball's numbers
+        // are its scheme's own; of seeds 1 to 120, 52 brings it closest: 1.63 radii)
         let mut least = f64::MAX;
-        for (k, seed) in std::iter::once(SEED).chain(1..=20).enumerate() {
+        for (k, seed) in std::iter::once(SEED).chain(1..=20).chain([52]).enumerate() {
             for aspect in ASPECTS {
                 let mut run = Run::new(seed, aspect);
                 let frames = if k == 0 { 600 * 60 } else { 120 * 60 };
@@ -511,13 +512,11 @@ mod tests {
     }
 
     #[test]
-    fn the_lights_numbers_leave_mystify_and_the_ball_as_they_were() {
-        // the ball's start is drawn from the seed as 0.1.1 drew it: the light's fork comes after
-        let mut rng = Rng::new(SEED);
-        let _ = crate::mystify::Mystify::new(&mut rng);
+    fn the_lights_numbers_leave_the_balls_as_they_were() {
+        // the ball's start is forked from the scheme's numbers first, the light's after it
+        let mut rng = crate::ball_scheme::numbers(SEED);
         let ball = Start::new(&mut rng.fork());
-        let mut again = Rng::new(SEED);
-        let _ = crate::mystify::Mystify::new(&mut again);
+        let mut again = crate::ball_scheme::numbers(SEED);
         assert_eq!(Start::new(&mut again.fork()), ball);
         let _light = Light::new(&mut again.fork());
         // a light that is pinned stays where it is put

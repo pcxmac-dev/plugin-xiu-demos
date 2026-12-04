@@ -4,13 +4,21 @@
 //! nothing loaded at run time) and adds its schemes to its registry with [`register`]; the shell
 //! lists them (`scheme list`) and switches between them (`scheme set <name>`).
 //!
-//! Its first scheme, `mystify` ([`scene`]), is the one Xiu drew itself before (0.22.0 to 0.22.3),
-//! Mystify's moving lines ([`mystify`], [`lines`]), with, as the user asked the same day, "a 3d
-//! ball bouncing against a cube who is bounded by the window, show an slight impact grid effect
-//! when bouncing, make the ball look like a soccer ball": the cube and its camera ([`space`]),
-//! the ball's flight, bounces and spin ([`ball`]), its panels ([`telstar`]), its padded shape
-//! ([`shape`]), the cube's grid and the waves that light it where the ball hits ([`ripple`]), and
-//! the shaders in `src/shaders`.
+//! Two schemes (0.3.0; the user: "then lets split the ball from mystify and have them as two
+//! schemes", "lets have the ball as the first scheme"), each its own scene, made, moved and drawn
+//! only while it is the one chosen:
+//!
+//! - `ball` ([`ball_scheme`], the first and Xiu's default), as the user asked on 2026-12-03: "a 3d
+//!   ball bouncing against a cube who is bounded by the window, show an slight impact grid effect
+//!   when bouncing, make the ball look like a soccer ball": the cube and its camera ([`space`]),
+//!   the ball's flight, bounces and spin ([`ball`]), its panels ([`telstar`]), its padded shape
+//!   ([`shape`]), the light moving in the cube ([`light`]), the trace's CPU twin ([`trace`]), the
+//!   quality stepped down when frames run late ([`quality`]), the cube's grid and the waves that
+//!   light it where the ball hits ([`ripple`]), and the shaders `ball.wgsl` and `grid.wgsl`;
+//! - `mystify` ([`mystify_scheme`]), the one Xiu drew itself before (0.22.0 to 0.22.3): Mystify's
+//!   moving lines ([`mystify`], [`lines`]) and nothing else.
+//!
+//! What both draw with on the GPU is [`gpu`].
 //!
 //! Everything a scheme needs from Xiu comes through the `xiu-scheme` crate (the trait, the
 //! registry, the deterministic generator); nothing here knows Xiu's window, text or shell, except
@@ -25,21 +33,25 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub mod ball;
+pub mod ball_scheme;
+pub mod gpu;
 pub mod light;
 pub mod lines;
 pub mod math;
 pub mod mystify;
+pub mod mystify_scheme;
 pub mod quality;
 pub mod ripple;
-pub mod scene;
 pub mod shape;
 pub mod space;
 pub mod telstar;
 pub mod trace;
 
-/// Adds this plug-in's schemes to Xiu's registry: `mystify` first, Xiu's default.
+/// Adds this plug-in's schemes to Xiu's registry: `ball` first (Xiu's default: the registry's
+/// first), then `mystify`.
 pub fn register(registry: &mut xiu_scheme::Registry) {
-    registry.add(scene::entry());
+    registry.add(ball_scheme::entry());
+    registry.add(mystify_scheme::entry());
 }
 
 /// Whether the shell's text is shown over the schemes before Xiu first says: hidden, as Xiu starts
@@ -57,9 +69,9 @@ pub(crate) fn text_shown_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Tells the schemes whether Xiu's text (its terminal overlay) is shown over them: while it is,
-/// they keep down what would make it hard to read (the ball and the cube's ripples are dimmed,
-/// [`scene::BRIGHTNESS_UNDER_TEXT`]); while it is hidden, they are drawn at full brightness. Read
-/// at each frame. (xiu-scheme's interface at 7519b3e, which this plug-in builds against, has no
+/// they keep down what would make it hard to read (the `ball` scheme's ball and its cube's ripples
+/// are dimmed, [`ball_scheme::BRIGHTNESS_UNDER_TEXT`]; Mystify's lines are kept dim always); while
+/// it is hidden, they are drawn at full brightness. Read at each frame. (xiu-scheme's interface at 7519b3e, which this plug-in builds against, has no
 /// word for it: Xiu 0.22.6 calls this from its painter before every frame it draws.)
 pub fn set_text_shown(shown: bool) {
     TEXT_SHOWN.store(shown, Ordering::Relaxed);
@@ -100,10 +112,22 @@ mod tests {
     use xiu_scheme::Registry;
 
     #[test]
-    fn it_registers_mystify_first() {
+    fn it_registers_the_ball_first_then_mystify() {
         let r = Registry::new().with(super::register);
-        assert_eq!(r.default_name(), Some("mystify"));
-        assert_eq!(r.names()[0].1, super::scene::DESCRIPTION);
+        assert_eq!(r.default_name(), Some("ball"));
+        assert_eq!(
+            r.names(),
+            [
+                ("ball", super::ball_scheme::DESCRIPTION),
+                ("mystify", super::mystify_scheme::DESCRIPTION),
+            ]
+        );
+        // each entry makes the scheme it names, and each name can be typed
+        for e in r.entries() {
+            let made = (e.make)(xiu_scheme::SEED);
+            assert_eq!((made.name(), made.description()), (e.name, e.description));
+            assert!(xiu_scheme::valid_name(e.name));
+        }
     }
 
     #[test]

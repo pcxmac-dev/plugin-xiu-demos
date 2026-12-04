@@ -1,6 +1,6 @@
 [package]
 name = "xiu-demos"
-description = "Background schemes for Liminal Xiu: Mystify's lines and a padded soccer ball bouncing in an invisible cube that ripples where it hits"
+description = "Background schemes for Liminal Xiu: a padded soccer ball bouncing in an invisible cube that ripples where it hits (ball), and Mystify's lines (mystify)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

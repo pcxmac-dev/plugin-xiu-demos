@@ -1,10 +1,18 @@
-//! Pictures of the `mystify` scheme drawn off-screen, with no window and nothing listening: the
-//! scheme drawn on a texture (Vulkan, else OpenGL, on a device made with WebGL2's limits as Xiu
-//! makes its own), read back and written as PNGs.
+//! Pictures of the `ball` and `mystify` schemes drawn off-screen, with no window and nothing
+//! listening: each scheme drawn on a texture (Vulkan, else OpenGL, on a device made with WebGL2's
+//! limits as Xiu makes its own), read back and written as PNGs.
 //!
 //!     cargo run --release --example shots -- OUT_DIR [--reference PNG]
 //!
-//! Writes:
+//! Writes, first the two schemes as Xiu's host runs them (0.3.0):
+//! - scheme-ball.png and scheme-mystify.png: 1280x720 at 6 s, each scheme alone, chosen by name
+//!   from the registry (the ball first, the default);
+//! - switch-to-mystify.png and switch-to-ball.png: a host that ran one scheme for 6 s, switched to
+//!   the other and drew it for 1 s, each beside the other scheme drawn fresh for 1 s (the two
+//!   halves the same: nothing of the scheme before is left; the differences printed);
+//! - mystify-t<ms>ms.png and mystify-sheet.png: the `mystify` scheme every 1.5 s from 0 to 7.5 s;
+//!
+//! then the `ball` scheme:
 //! - ball-closeup-0.png, -1 and -2: the ball alone, about 500 px across, from three sides (a
 //!   hexagon, a pentagon and a corner where three panels meet turned to the camera), at full
 //!   brightness, the light pinned above left in front (where 0.1.1's key light was);
@@ -24,12 +32,13 @@
 //!
 //! LIMINAL_XIU_BACKEND=gl draws with OpenGL.
 //!
-//!     cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--quality N] [--worst]
+//!     cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--scheme NAME] [--quality N] [--worst]
 //!
-//! Draws nothing to keep: the scheme's cost at 3840x2160 (or WxH), FRAMES frames (600 unless
+//! Draws nothing to keep: a scheme's cost at 3840x2160 (or WxH), FRAMES frames (600 unless
 //! given: ten seconds of the scene at 60 a second) each waited for, against as many frames that
-//! only clear; at a pinned quality level with `--quality`; with `--worst`, the ball pinned at its
-//! largest (touching the window in the middle) and the light grazing it from the side.
+//! only clear; `ball` unless `--scheme` names another; for the ball, at a pinned quality level
+//! with `--quality`, and with `--worst` the ball pinned at its largest (touching the window in the
+//! middle) and the light grazing it from the side.
 //!
 //!     cargo run --release --example shots -- --make [WGSL BYTES]
 //!
@@ -51,9 +60,10 @@ mod shots {
     use std::path::{Path, PathBuf};
 
     use xiu_demos::ball::Face;
+    use xiu_demos::ball_scheme::Scene;
     use xiu_demos::math::{Quat, V3, cross, dot, length, normalize};
+    use xiu_demos::mystify_scheme;
     use xiu_demos::ripple;
-    use xiu_demos::scene::Scene;
     use xiu_demos::telstar;
     use xiu_scheme::{Gpu, Host, Registry, SEED, Scheme, Theme, Viewport};
 
@@ -65,6 +75,8 @@ mod shots {
     };
     const SIZE: (u32, u32) = (1280, 720);
     const TIMES_MS: [u32; 6] = [0, 100, 300, 600, 1000, 1500];
+    /// How long the scene is searched for a lone hit on each face, seconds.
+    const SEARCH: f64 = 600.0;
 
     pub fn run() {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,7 +100,15 @@ mod shots {
                 (w.parse().expect("a width"), h.parse().expect("a height"))
             });
             let level = value("--quality").map(|q| q.parse().expect("a level"));
-            bench(&gpu, frames, size, level, flag("--worst").is_some());
+            let scheme = value("--scheme").unwrap_or_else(|| xiu_demos::ball_scheme::NAME.into());
+            bench(
+                &gpu,
+                frames,
+                size,
+                &scheme,
+                level,
+                flag("--worst").is_some(),
+            );
             return;
         }
         if args.first().is_some_and(|a| a == "--make") {
@@ -99,8 +119,8 @@ mod shots {
                 }
                 _ => make_times(
                     &gpu,
-                    xiu_demos::scene::BALL_SHADER,
-                    (xiu_demos::scene::BALL_FLOATS * 4) as u64,
+                    xiu_demos::ball_scheme::BALL_SHADER,
+                    (xiu_demos::ball_scheme::BALL_FLOATS * 4) as u64,
                     "ball.wgsl (0.2.0)",
                 ),
             }
@@ -115,6 +135,9 @@ mod shots {
         std::fs::create_dir_all(&out).expect("the folder for the pictures");
         // no shell text over these pictures: the ball at full brightness
         xiu_demos::set_text_shown(false);
+
+        // the two schemes as the host runs them, and a switch from each to the other
+        schemes(&gpu, &out);
 
         // the ball close up, from three sides
         let mut first = None;
@@ -180,7 +203,7 @@ mod shots {
         };
         let frames: Vec<Vec<u8>> = (0..xiu_demos::quality::LEVELS.len())
             .map(|level| {
-                let mut scene = scene_at(&gpu, viewport, 6.0, true);
+                let mut scene = scene_at(&gpu, viewport, 6.0);
                 scene.set_quality(Some(level));
                 shoot(&gpu, &mut scene, viewport)
             })
@@ -196,7 +219,7 @@ mod shots {
         // the light and the ball moving: every second from 0 to 11 s
         let mut moving = Vec::new();
         for s in 0..12u32 {
-            let mut scene = scene_at(&gpu, viewport, f64::from(s), true);
+            let mut scene = scene_at(&gpu, viewport, f64::from(s));
             let pixels = shoot(&gpu, &mut scene, viewport);
             write(&out.join(format!("motion-t{s}.png")), SIZE, &pixels);
             let at = scene.light().place().unwrap();
@@ -216,7 +239,7 @@ mod shots {
         let (sheet, sheet_size) = contact_sheet(&moving, SIZE);
         write(&out.join("motion-sheet.png"), sheet_size, &sheet);
         xiu_demos::set_text_shown(true);
-        let mut scene = scene_at(&gpu, viewport, 6.0, true);
+        let mut scene = scene_at(&gpu, viewport, 6.0);
         let pixels = shoot(&gpu, &mut scene, viewport);
         write(&out.join("motion-dimmed.png"), SIZE, &pixels);
         xiu_demos::set_text_shown(false);
@@ -229,7 +252,7 @@ mod shots {
             size: SIZE,
             scale: 1.0,
         };
-        let hits = hits(viewport, 240.0);
+        let hits = hits(viewport, SEARCH);
         for (label, wanted) in [
             ("back", &[Face::Back][..]),
             ("floor", &[Face::Bottom][..]),
@@ -243,14 +266,14 @@ mod shots {
                         .iter()
                         .any(|(_, b)| *b != *born && (b - born).abs() < ripple::LIFE)
             }) else {
-                println!("no lone hit on the {label} in 240 s");
+                println!("no lone hit on the {label} in {SEARCH} s");
                 continue;
             };
             println!("impact-{label}: {face:?} hit at {born:.3} s");
             let mut frames = Vec::new();
             for ms in TIMES_MS {
                 let t = born + f64::from(ms) / 1000.0;
-                let mut scene = scene_at(&gpu, viewport, t, true);
+                let mut scene = scene_at(&gpu, viewport, t);
                 let pixels = shoot(&gpu, &mut scene, viewport);
                 write(
                     &out.join(format!("impact-{label}-t{ms}.png")),
@@ -273,7 +296,7 @@ mod shots {
             scene.update(1.0 / 60.0);
         }
         let t = scene.time() + 0.2;
-        let mut scene = scene_at(&gpu, viewport, t, true);
+        let mut scene = scene_at(&gpu, viewport, t);
         assert!(scene.ripples().is_empty(), "nothing showing at {t}");
         let pixels = shoot(&gpu, &mut scene, viewport);
         write(&out.join("rest.png"), SIZE, &pixels);
@@ -282,6 +305,106 @@ mod shots {
 
     fn registry() -> Registry {
         Registry::new().with(xiu_demos::register)
+    }
+
+    /// Frames of `host` at 60 a second from `from` to `to` seconds (`to` itself the last), each
+    /// readied and drawn as Xiu does.
+    fn run_host(gpu: &Gpu<'_>, host: &mut Host, viewport: Viewport, from: f64, to: f64) {
+        let texture = target(gpu, viewport.size, false);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let frames = ((to - from) * 60.0).round() as u32;
+        for n in 0..=frames {
+            let t = if n == frames {
+                to
+            } else {
+                from + f64::from(n) / 60.0
+            };
+            host.frame(gpu, viewport, Some(t));
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            {
+                let mut pass = begin(&mut encoder, &view);
+                host.draw(&mut pass);
+            }
+            gpu.queue.submit([encoder.finish()]);
+        }
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the frames drawn");
+    }
+
+    /// The host's last frame as RGBA rows (drawn again: the frame readied last).
+    fn shoot_host(gpu: &Gpu<'_>, host: &Host, viewport: Viewport) -> Vec<u8> {
+        read_back(gpu, viewport, |pass| host.draw(pass))
+    }
+
+    /// The two schemes as Xiu's host runs them, chosen by name: each alone at 6 s, then a switch
+    /// from each to the other, beside the other drawn fresh for as long.
+    fn schemes(gpu: &Gpu<'_>, out: &Path) {
+        let viewport = Viewport {
+            size: SIZE,
+            scale: 1.0,
+        };
+        let names: Vec<&str> = registry().names().iter().map(|(n, _)| *n).collect();
+        println!("schemes, the default first: {names:?}");
+        for name in &names {
+            let mut host = Host::new(gpu, registry(), SEED, THEME);
+            assert!(host.select(gpu, name));
+            host.frame(gpu, viewport, Some(6.0));
+            let pixels = shoot_host(gpu, &host, viewport);
+            write(&out.join(format!("scheme-{name}.png")), SIZE, &pixels);
+        }
+        for (from, to) in [("ball", "mystify"), ("mystify", "ball")] {
+            // the host as Xiu has it: `from` drawn for 6 s, then `scheme set to`, drawn for 1 s
+            let mut host = Host::new(gpu, registry(), SEED, THEME);
+            assert!(host.select(gpu, from));
+            run_host(gpu, &mut host, viewport, 0.0, 6.0);
+            assert!(host.select(gpu, to));
+            assert_eq!(host.current(), Some(to));
+            run_host(gpu, &mut host, viewport, 6.0 + 1.0 / 60.0, 7.0);
+            let switched = shoot_host(gpu, &host, viewport);
+            // `to` alone, chosen at the first frame and drawn for the same second
+            let mut fresh = Host::new(gpu, registry(), SEED, THEME);
+            assert!(fresh.select(gpu, to));
+            run_host(gpu, &mut fresh, viewport, 0.0, 1.0);
+            let alone = shoot_host(gpu, &fresh, viewport);
+            let (mean, p999, most) = differ(&switched, &alone);
+            println!(
+                "switch-to-{to}: {from} for 6 s then {to} for 1 s, against {to} alone for 1 s: \
+                 mean {mean:.4}/255, 99.9% under {p999}/255, most {most}/255"
+            );
+            let pieces = [
+                (switched.as_slice(), SIZE, (0, 0)),
+                (alone.as_slice(), SIZE, (SIZE.0 + 8, 0)),
+            ];
+            let total = (SIZE.0 * 2 + 8, SIZE.1);
+            write(
+                &out.join(format!("switch-to-{to}.png")),
+                total,
+                &canvas(total, &pieces),
+            );
+        }
+        // the mystify scheme every 1.5 s
+        let mut frames = Vec::new();
+        for k in 0..6u32 {
+            let t = f64::from(k) * 1.5;
+            let mut scene = mystify_scheme::Scene::new(SEED);
+            scene.init(gpu, &THEME);
+            scene.resize(viewport);
+            scene.update(t);
+            scene.prepare(gpu);
+            assert!(scene.ready(), "the scheme was made on this GPU");
+            let pixels = read_back(gpu, viewport, |pass| scene.draw(pass));
+            write(
+                &out.join(format!("mystify-t{}ms.png", k * 1500)),
+                SIZE,
+                &pixels,
+            );
+            frames.push(pixels);
+        }
+        let (sheet, sheet_size) = contact_sheet(&frames, SIZE);
+        write(&out.join("mystify-sheet.png"), sheet_size, &sheet);
     }
 
     /// The directions in the ball's frame turned to the camera for the close-ups.
@@ -346,7 +469,6 @@ mod shots {
         let mut scene = Scene::new(SEED);
         scene.init(gpu, &THEME);
         scene.resize(viewport);
-        scene.set_mystify(false);
         let r = scene.ball().unwrap().radius;
         let ball = scene.ball_mut().unwrap();
         // just off the window, still: no bounce, so no ripple in front of it
@@ -375,23 +497,29 @@ mod shots {
     }
 
     /// A scene made on the GPU and moved on to `t` seconds (one step: the flight is exact at any).
-    fn scene_at(gpu: &Gpu<'_>, viewport: Viewport, t: f64, mystify: bool) -> Scene {
+    fn scene_at(gpu: &Gpu<'_>, viewport: Viewport, t: f64) -> Scene {
         let mut scene = Scene::new(SEED);
         scene.init(gpu, &THEME);
         scene.resize(viewport);
-        scene.set_mystify(mystify);
         scene.update(t);
         scene
     }
 
-    /// The scheme's cost at `size` (3840x2160: scale 2), run by xiu-scheme's host as Xiu runs
-    /// it: `frames` frames of it, each submitted and waited for (its update and buffers on the
-    /// CPU, then the pass), against as many frames whose pass only clears. The frames step at 60
-    /// a second, so the ball moves, hits and ripples as it does on a screen. With `level`, the
-    /// ball's quality pinned; with `worst`, the scene driven by itself (as the host does: resize,
-    /// update, prepare, draw), the ball pinned at its largest in the middle of the window and the
-    /// light grazing it from the side.
-    fn bench(gpu: &Gpu<'_>, frames: u32, size: (u32, u32), level: Option<usize>, worst: bool) {
+    /// A scheme's cost at `size` (3840x2160: scale 2), the one called `name` run by xiu-scheme's
+    /// host as Xiu runs it: `frames` frames of it, each submitted and waited for (its update and
+    /// buffers on the CPU, then the pass), against as many frames whose pass only clears. The
+    /// frames step at 60 a second, so the ball moves, hits and ripples as it does on a screen.
+    /// With `level`, the ball's quality pinned; with `worst`, the ball's scene driven by itself (as
+    /// the host does: resize, update, prepare, draw), the ball pinned at its largest in the middle
+    /// of the window and the light grazing it from the side.
+    fn bench(
+        gpu: &Gpu<'_>,
+        frames: u32,
+        size: (u32, u32),
+        name: &str,
+        level: Option<usize>,
+        worst: bool,
+    ) {
         let viewport = Viewport {
             size,
             scale: f64::from(size.1) / 1080.0,
@@ -399,11 +527,16 @@ mod shots {
         let texture = target(gpu, viewport.size, false);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut host = Host::new(gpu, registry(), SEED, THEME);
+        assert!(host.select(gpu, name), "no scheme called {name}");
         let mut scene = Scene::new(SEED);
         scene.init(gpu, &THEME);
         scene.resize(viewport);
         scene.set_quality(level);
         let own = level.is_some() || worst;
+        assert!(
+            !own || name == xiu_demos::ball_scheme::NAME,
+            "--quality and --worst are the ball's"
+        );
         let mut frame = |scheme: bool, n: u32| {
             if scheme && own {
                 scene.update(if n == 0 { 0.0 } else { 1.0 / 60.0 });
@@ -434,7 +567,7 @@ mod shots {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("the frame drawn");
         };
-        for (label, scheme) in [("clear only", false), ("mystify", true)] {
+        for (label, scheme) in [("clear only", false), (name, true)] {
             // the pipelines made and the caches warm before anything is timed
             for n in 0..30 {
                 frame(scheme, n);
@@ -451,7 +584,7 @@ mod shots {
             let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
             let (median, p95, most) = (at(0.5), at(0.95), at(1.0));
             let quality = match (level, worst) {
-                (_, _) if !scheme => String::new(),
+                _ if !scheme || name != xiu_demos::ball_scheme::NAME => String::new(),
                 (Some(l), w) => format!(" (L{l}{})", if w { ", worst" } else { "" }),
                 (None, true) => " (adaptive, worst)".to_string(),
                 (None, false) => " (adaptive)".to_string(),
@@ -711,17 +844,26 @@ mod shots {
 
     /// One frame of `scene` as it is now on `viewport`, as RGBA rows.
     fn shoot(gpu: &Gpu<'_>, scene: &mut Scene, viewport: Viewport) -> Vec<u8> {
+        scene.prepare(gpu);
+        assert!(scene.ready(), "the scheme was made on this GPU");
+        read_back(gpu, viewport, |pass| scene.draw(pass))
+    }
+
+    /// What `draw` draws in a pass cleared to black on `viewport`, as RGBA rows.
+    fn read_back(
+        gpu: &Gpu<'_>,
+        viewport: Viewport,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) -> Vec<u8> {
         let (width, height) = viewport.size;
         let texture = target(gpu, viewport.size, true);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        scene.prepare(gpu);
-        assert!(scene.ready(), "the scheme was made on this GPU");
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = begin(&mut encoder, &view);
-            scene.draw(&mut pass);
+            draw(&mut pass);
         }
         let padded = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;

@@ -6,15 +6,18 @@ against a cube who is bounded by the window, show an slight impact grid effect w
 soccer ball, with good detail, to include the texture a physical ball has as it works away from the seams it was
 stiched with".
 
+Then, the same day (0.3.0): "then lets split the ball from mystify and have them as two schemes", and "lets have the
+ball as the first scheme" (the default).
+
 This file is the proposal for how the plug-in and Xiu fit together (the repositories, the interface, what changes in
-each when the interface does), then how the first scheme works.
+each when the interface does), then how the two schemes work: `ball` (the default) and `mystify`.
 
 ## The pieces
 
 | Where | What |
 | --- | --- |
 | liminal-xiu, `xiu/crates/xiu-scheme` | The contract: `Scheme`, `Gpu`, `Viewport`, `Theme`, `Event`, `Registry` and `Entry`, `Host` and its `Clock`, `Rng` and `SEED`. It depends on wgpu (no backend named) and log only, and knows nothing of Xiu's window, text or shell. |
-| plugin-xiu-demos, `crates/xiu-demos` | The schemes, and `register`, which adds them to a registry. It depends on xiu-scheme, wgpu and log. |
+| plugin-xiu-demos, `crates/xiu-demos` | The schemes (`ball_scheme.rs`, `mystify_scheme.rs`, each its own scene; `gpu.rs`, what both draw with), and `register`, which adds them to a registry, the ball first. It depends on xiu-scheme, wgpu and log. |
 | liminal-xiu, `xiu/crates/xiu-render` | The painter holds a `Host`: each frame it moves the chosen scheme on and draws it in the frame's first pass, before the text's. It knows the interface, not the plug-in. |
 | liminal-xiu, `xiu/crates/xiu-app` | The executable names the plug-ins (`src/schemes.rs`: `Registry::new().with(xiu_demos::register)`) and hands the registry to the renderer and the names to the shell, whose `scheme` command chooses. |
 
@@ -112,6 +115,28 @@ more than 0.1 s. A window that is hidden or minimised draws no frames, a backgro
 `mystify off` stops the frames for the scheme: on the next frame the scene goes on from where it was instead of
 jumping. A scheme chosen later starts at the time it is chosen.
 
+## Two schemes, each its own scene (0.3.0)
+
+Until 0.2.0 one scheme, `mystify`, drew Mystify's lines and the ball together. Now each is a scheme of its own, made
+only while it is the one chosen (xiu-scheme's host makes the chosen scheme at `scheme set` and drops the one before
+with its GPU work):
+
+| | `ball` (first, the default) | `mystify` |
+| --- | --- | --- |
+| scene | `ball_scheme::Scene`: the ball, the light, the ripples, the quality | `mystify_scheme::Scene`: Mystify's polygons |
+| on the GPU | the grid's and the ball's pipelines, their uniforms, the grid's vertex buffer | the lines' pipeline and vertex buffer |
+| numbers | `ball_scheme::numbers(seed)`: a fork of the seed's stream; the ball's start, then the light's phases, forked from it in turn | the seed's own first numbers, as Xiu drew them (0.22.0 to 0.22.3) |
+| under Xiu's text | the ball and the ripples at 0.4 (`set_text_shown`) | the same lines, capped dim as they always were |
+| the host's refresh | read at each step by the quality (`set_refresh`) | not needed |
+
+So no ball shader runs under `mystify` and no line is moved or written under `ball`. Switching keeps nothing: the new
+scheme is made fresh, and the pictures (`examples/shots.rs`) show a host that ran one scheme for 6 s and then the
+other for 1 s drawing exactly what the other draws alone after 1 s (no pixel differs, either way). What both draw
+with (parts made inside error scopes, growing vertex buffers, uniforms, a premultiplied pipeline) is `gpu.rs`.
+
+The ball's numbers changed with the split (0.2.0 forked them after Mystify's): its start and the light's phases for a
+seed are not 0.2.0's, so its pictures show other moments; Mystify's lines are the very ones they were.
+
 Everything runs where Xiu runs: Vulkan or OpenGL natively, WebGPU or WebGL2 in a browser, on a device made with
 WebGL2's limits. So the shaders are WGSL that naga writes as GLSL ES 3.0, read uniform and vertex buffers only (no
 storage buffer: WebGL2 has none), use derivatives only in uniform control flow, and start every instance range at
@@ -119,12 +144,14 @@ storage buffer: WebGL2 has none), use derivatives only in uniform control flow, 
 
 ## The `mystify` scheme
 
-### Mystify
-
 `mystify.rs` and `lines.rs` are Xiu's own code of 0.22.0 to 0.22.3 (`xiu_core::mystify` and `xiu_render::backdrop`),
 moved: three polygons of four corners, each corner bouncing off the window's edges at its own speed, six fading
 copies trailing each, their colours turning through the hues; a closed form of the time and the seed. A test compares
-its lines with numbers the old code wrote (`it_draws_exactly_the_lines_xiu_drew_before_the_schemes`).
+its lines with numbers the old code wrote (`it_draws_exactly_the_lines_xiu_drew_before_the_schemes`), and the scheme's
+own scene (`mystify_scheme.rs`) draws exactly those lines and nothing else, mapped on the surface's physical pixels so
+they reach all four edges at any size and scale.
+
+## The `ball` scheme
 
 ### The cube and the camera (`space.rs`)
 
@@ -205,7 +232,7 @@ what it does to the ball.
   2r) sin(2 pi t / 47 + px)`, `y = 0.05 + 0.60 (1/2 - 2r) sin(2 pi t / 29 + py)`, `z = 0.32 + 0.20 sin(2 pi t / 61 +
   pz)`: mostly in the box's front half, so the side the camera sees is lit most of the time (from behind, a rim, about
   a third of it); periods prime, repeating after about 23 hours; at most 0.085 window heights a second at 16:9. The
-  phases come from the seed, a fork after Mystify's numbers and the ball's, which stay as they were.
+  phases come from the scheme's own numbers (`ball_scheme::numbers`), forked after the ball's start.
 - **Never in the ball.** The ball reaches every point of the box, so no path fixed in advance misses it, and no rule
   looking only at where the path and the ball are now can keep the light out without a jump (which way round the
   ball cannot be chosen continuously). So the light keeps a place of its own, moved in substeps of 1/240 s counted
@@ -332,8 +359,8 @@ impact about the place of impact for about 1-2 seconds, in a wave like fashion, 
 
 ### The order of drawing
 
-Everything is drawn back to front in the one pass, with no depth buffer: Mystify's lines, the waves on the five faces
-behind the ball, the ball, then the waves on the window (the front face, in front of the ball). The box is convex and
+Everything is drawn back to front in the one pass, with no depth buffer: the waves on the five faces behind the ball,
+the ball, then the waves on the window (the front face, in front of the ball). The box is convex and
 the camera looks in through its front, so a point of the five faces behind is where a ray leaves the box: always
 behind the ball, which drawing the ball after them gives exactly.
 
@@ -341,7 +368,8 @@ behind the ball, which drawing the ball after them gives exactly.
 
 Xiu's terminal overlay (0.22.4) shows or hides the shell's text. The interface (`xiu_scheme::Scheme`) has no word for
 it at 7519b3e, so the plug-in takes it on its own: `xiu_demos::set_text_shown(shown)`, read by each scheme at each
-frame, false (the text hidden, as Xiu starts) until Xiu says otherwise. Xiu 0.22.6's painter calls it before every
+frame, false (the text hidden, as Xiu starts) until Xiu says otherwise. The `ball` scheme dims its ball and its ripples
+to 0.4 under the text; `mystify` keeps its lines as they always were (capped dim). Xiu 0.22.6's painter calls it before every
 frame it draws, with whether its text is shown. A field of the frame in xiu-scheme would be the better place, but the
 plug-in could only read it by naming a newer liminal-xiu commit (steps 1 to 3 above, both repositories pushed in
 turn): until then this call stays.
@@ -350,7 +378,8 @@ turn): until then this call stays.
 
 `init` makes the pipelines inside two wgpu error scopes (validation, internal) and asks for their answers: wgpu-core
 answers at once, WebGPU later, so an answer still to come is asked again at each frame. An error drops what the scene
-draws with: it then draws nothing (it logs why) instead of the device's handler ending Xiu.
+draws with: it then draws nothing (it logs why) instead of the device's handler ending Xiu. Both schemes make their
+parts this way (`gpu::OnGpu`).
 
 ### The wgpu version
 
@@ -365,6 +394,9 @@ and cannot pick another, is the better shape for later; it is a change to limina
 On an RTX 5090 Laptop GPU (`cargo run --release --example shots -- --bench`, 600 frames each waited for; the scheme's
 time is the frame's less a frame that only clears):
 
+`mystify` alone (0.3.0): 0.05 ms a frame more than a clear with Vulkan at 3840x2160 (0.115 against 0.068 ms); `ball`
+alone 0.27 ms (0.351 against 0.077), as 0.2.0's two together were 0.29 ms.
+
 | target | 0.2.0, as it runs | the ball at its largest, light grazing | 0.1.1 |
 | --- | --- | --- | --- |
 | Vulkan, 3840x2160 | 0.29 ms (0.358 against 0.067) | 0.39 ms (L0), 0.33 ms (L1), 0.28 ms (L2) | 0.21 ms |
@@ -378,7 +410,8 @@ the GL backend's own cost per frame dominates, and the levels barely differ. Mak
 3 ms with Vulkan (0.1.1's: about 1.5 ms once the driver's cache is warm) and 3.5 ms with OpenGL (0.1.1's: 2.5 ms). The
 march touches only the ball's pixels, and a ray that cannot meet the ball is discarded before it. The CPU's part each
 frame is the ball's step, the light's four substeps at 60 Hz (each with the ball's copy stepped), the controller, a
-few hundred line vertices, the ripples' quads and two small uniform buffers (the ball's 720 bytes).
+few hundred line vertices (now only under `mystify`), the ripples' quads and two small uniform buffers (the ball's 720
+bytes).
 
 The browser (WebGPU, and WebGL2 through ANGLE on Direct3D 11) was not measured for 0.2.0: the check needs a page that
 drives the shader, and Xiu's own page with 0.2.0 waits for liminal-xiu to name this commit. The shader keeps to what

@@ -10,10 +10,11 @@ WebGL2's limits wherever Xiu runs).
 
 ## The schemes
 
-**`mystify`** (Xiu's default): Mystify's moving lines across the window, as Xiu drew them itself from 0.22.0 to
-0.22.3 (moved here unchanged: the same seed gives the same lines, a test compares them with the old code's), and
-behind the window an invisible cube whose front face is the window itself, with a padded soccer ball bouncing about
-inside it:
+Two (0.3.0; the user, 2026-12-03: "then lets split the ball from mystify and have them as two schemes", "lets have the
+ball as the first scheme"), each its own scene, made and drawn only while it is the one chosen:
+
+**`ball`** (listed first, Xiu's default): behind the window an invisible cube whose front face is the window itself,
+with a padded soccer ball bouncing about inside it, on black:
 
 - **The ball** is real geometry, not a texture: a padded leather ball of the 1970 Telstar pattern, 12 black pentagons
   and 20 white hexagons. Each panel is pillowed, its crown on the outer sphere and its sides falling towards its seams;
@@ -46,29 +47,36 @@ inside it:
   (`xiu_demos::set_text_shown`).
 - The ball's radius (to its crowns) is 7.5% of the window's shorter side; the cube is one window height deep.
 
-Pictures, drawn off-screen by `examples/shots.rs`: the ball close up from three sides beside the reference, the ball
-under eight places of the light, the quality's levels and their differences, the scene every second for 12 s, the
-light's path, the waves on the back wall, the floor and a side wall 0 to 1.5 s after a bounce, and the scene at rest.
+**`mystify`**: Mystify's moving lines across the window and nothing else, as Xiu drew them itself from 0.22.0 to 0.22.3
+(moved here unchanged: the same seed gives the same lines, a test compares them with the old code's). They bounce off
+all four edges of the surface at any size and scale, and are kept dim (a capped brightness and alpha) whether the text
+is shown or not.
+
+Pictures, drawn off-screen by `examples/shots.rs`: each scheme as Xiu's host runs it, a switch from each to the other
+(drawing exactly what the other draws alone), Mystify's lines every 1.5 s; the ball close up from three sides beside
+the reference, the ball under eight places of the light, the quality's levels and their differences, the ball's scene
+every second for 12 s, the light's path, the waves on the back wall, the floor and a side wall 0 to 1.5 s after a
+bounce, and the scene at rest.
 
 ## In Xiu
 
-Xiu adds the schemes to its registry (`Registry::new().with(xiu_demos::register)`); its shell lists and switches
-them for the session:
+Xiu adds the schemes to its registry (`Registry::new().with(xiu_demos::register)`: `ball`, then `mystify`; the first is
+the default); its shell lists and switches them for the session:
 
 ```
 scheme             the scheme drawn now
-scheme list        the schemes this Xiu has, the one drawn marked
-scheme set NAME    draw NAME from now on (this session only)
+scheme list        the schemes this Xiu has, the one drawn marked, the default said
+scheme set NAME    draw NAME from now on (this session only): scheme set ball, scheme set mystify
 ```
 
 Xiu tells the schemes whether its text (its terminal overlay) is shown: its painter calls
 `xiu_demos::set_text_shown(shown)` before every frame (Xiu 0.22.6 on); until it does, the text counts as hidden, as
 Xiu starts. (xiu-scheme's interface at 7519b3e has no word for it: DESIGN.md.)
 
-When Xiu knows the display's refresh (the monitor's rate natively, the shortest frame interval on the web), it may
-say so with `xiu_demos::set_refresh(Some(seconds))` (0.2.0 on; not called yet): the ball's quality then judges late
-frames against it. Without it, frames over budget from the very first are told apart by a guess (no display slower
-than 50 Hz), and a 144 Hz display drawn at 72 frames a second is not seen as late.
+When Xiu knows the display's refresh, it says so with `xiu_demos::set_refresh(Some(seconds))` (0.2.0 on; Xiu 0.22.8
+calls it natively with the monitor's refresh rate, and leaves it unsaid in a browser, which has no way to tell it): the
+ball's quality then judges late frames against it. Without it, frames over budget from the very first are told apart
+by a guess (no display slower than 50 Hz), and a 144 Hz display drawn at 72 frames a second is not seen as late.
 
 ## The interface
 
@@ -102,7 +110,9 @@ cargo clippy --workspace --all-targets --target wasm32-unknown-unknown --locked 
 cargo test --workspace --locked
 ```
 
-The tests need no GPU and open no window: the ball's shape (the crowns on the outer sphere, the seams lower, the
+The tests need no GPU and open no window: the registry (the ball first, then mystify), each scheme's own numbers (the
+ball's a fork of its own, Mystify's the seed's first), Mystify's scheme drawing exactly Mystify's lines to every edge at
+any size and scale and the same under the text, the ball's quality hearing the host's refresh, the ball's shape (the crowns on the outer sphere, the seams lower, the
 outline not a circle), the flight (a million steps in the box, the energy kept, the spin from the touch, collisions at
 the outer radius), the panels (32 centres, 90 seams, their angles), the waves (crests running outward, dark troughs,
 nothing at the contact point, gone within their life), the grid, nothing drawn at rest, the dimming under the text, a
@@ -120,13 +130,14 @@ OpenGL with `LIMINAL_XIU_BACKEND=gl`):
 
 ```
 cargo run --release --example shots -- OUT_DIR [--reference PNG]
-cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--quality N] [--worst]
+cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--scheme NAME] [--quality N] [--worst]
 cargo run --release --example shots -- --make [WGSL BYTES]
 ```
 
-On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 cost about 0.29 ms a frame more than frames that only clear with
-Vulkan (0.358 ms against 0.067 ms; 0.1.1: 0.21 ms more), 0.39 ms more with the ball at its largest; about 1.0 ms more
-with OpenGL (1.14 ms against 0.14 ms). Making the ball's pipeline takes about 3 ms.
+On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 with Vulkan cost, more than frames that only clear: `ball` about
+0.27 ms (0.351 ms against 0.077 ms; 0.2.0's ball and lines together 0.29 ms), 0.39 ms with the ball at its largest;
+`mystify` about 0.05 ms (0.115 against 0.068). With OpenGL 0.2.0's two together cost about 1.0 ms more (1.14 ms against
+0.14 ms). Making the ball's pipeline takes about 3 ms.
 
 ## Licence
 
