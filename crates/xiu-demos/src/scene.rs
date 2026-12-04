@@ -417,6 +417,7 @@ impl Scheme for Scene {
         self.time = before + dt;
         self.ripples.expire(self.time);
         self.light.advance(self.time, &self.space);
+        self.quality.set_refresh(crate::refresh());
         self.quality.step(dt);
     }
 

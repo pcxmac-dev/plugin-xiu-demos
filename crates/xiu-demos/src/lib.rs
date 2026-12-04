@@ -14,14 +14,15 @@
 //!
 //! Everything a scheme needs from Xiu comes through the `xiu-scheme` crate (the trait, the
 //! registry, the deterministic generator); nothing here knows Xiu's window, text or shell, except
-//! whether the shell's text is shown over the scheme, which Xiu tells it with [`set_text_shown`].
+//! whether the shell's text is shown over the scheme, which Xiu tells it with [`set_text_shown`], and
+//! the display's refresh when Xiu knows it ([`set_refresh`]).
 //!
 //! The wgpu version: the schemes draw with the `wgpu` crate xiu-scheme's trait names (its
 //! `RenderPass`), so this crate's `wgpu` must be the same version as xiu-scheme's, 30.0 now
 //! (Cargo.toml). Cargo then builds one copy; a different version is a second crate whose types do
 //! not match the trait's, and the build stops there.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub mod ball;
 pub mod light;
@@ -48,7 +49,7 @@ pub const TEXT_SHOWN_AT_START: bool = false;
 /// Whether the shell's text is shown over the schemes now.
 static TEXT_SHOWN: AtomicBool = AtomicBool::new(TEXT_SHOWN_AT_START);
 
-/// Held by the tests that set [`TEXT_SHOWN`], one process-wide value, so they do not race.
+/// Held by the tests that set [`TEXT_SHOWN`] or [`REFRESH`], process-wide values, so they do not race.
 #[cfg(test)]
 pub(crate) fn text_shown_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -67,6 +68,31 @@ pub fn set_text_shown(shown: bool) {
 /// What [`set_text_shown`] said last (false, the text hidden, until it is called).
 pub fn text_shown() -> bool {
     TEXT_SHOWN.load(Ordering::Relaxed)
+}
+
+/// The display's refresh length in seconds as the host last said (`f64` bits; 0: not said).
+static REFRESH: AtomicU64 = AtomicU64::new(0);
+
+/// Tells the schemes how long the display's refresh is, in seconds, when the host knows it (the
+/// monitor's rate natively, the browser's shortest frame interval on the web); `None` when it does
+/// not. The ball's quality judges late frames against it ([`quality::Quality::set_refresh`]):
+/// without it, frames over budget from the very first are told apart only by a guess (no display
+/// slower than 50 Hz). Read at each step; a value that is not a length is ignored. (Like
+/// [`set_text_shown`], outside xiu-scheme's interface at 7519b3e: liminal-xiu calls it when it
+/// names this version.)
+pub fn set_refresh(seconds: Option<f64>) {
+    let bits = seconds
+        .filter(|s| s.is_finite() && *s > 0.0 && *s <= 1.0)
+        .map_or(0, f64::to_bits);
+    REFRESH.store(bits, Ordering::Relaxed);
+}
+
+/// What [`set_refresh`] said last (`None` until it is called).
+pub fn refresh() -> Option<f64> {
+    match REFRESH.load(Ordering::Relaxed) {
+        0 => None,
+        bits => Some(f64::from_bits(bits)),
+    }
 }
 
 #[cfg(test)]
@@ -91,5 +117,18 @@ mod tests {
         super::set_text_shown(false);
         assert!(!super::text_shown());
         super::set_text_shown(before);
+    }
+
+    #[test]
+    fn the_refresh_is_unknown_until_the_host_says_and_nonsense_is_ignored() {
+        let _held = super::text_shown_lock();
+        let before = super::refresh();
+        super::set_refresh(Some(1.0 / 60.0));
+        assert_eq!(super::refresh(), Some(1.0 / 60.0));
+        for bad in [f64::NAN, f64::INFINITY, 0.0, -0.5, 1.5] {
+            super::set_refresh(Some(bad));
+            assert_eq!(super::refresh(), None, "{bad}");
+        }
+        super::set_refresh(before);
     }
 }

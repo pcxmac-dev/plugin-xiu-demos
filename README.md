@@ -65,6 +65,11 @@ Xiu tells the schemes whether its text (its terminal overlay) is shown: its pain
 `xiu_demos::set_text_shown(shown)` before every frame (Xiu 0.22.6 on); until it does, the text counts as hidden, as
 Xiu starts. (xiu-scheme's interface at 7519b3e has no word for it: DESIGN.md.)
 
+When Xiu knows the display's refresh (the monitor's rate natively, the shortest frame interval on the web), it may
+say so with `xiu_demos::set_refresh(Some(seconds))` (0.2.0 on; not called yet): the ball's quality then judges late
+frames against it. Without it, frames over budget from the very first are told apart by a guess (no display slower
+than 50 Hz), and a 144 Hz display drawn at 72 frames a second is not seen as late.
+
 ## The interface
 
 A scheme implements `xiu_scheme::Scheme`, from the `xiu-scheme` crate of liminal-xiu (`xiu/crates/xiu-scheme`):
@@ -105,8 +110,10 @@ GPU failure dropping the scheme, the generator, Mystify against the old code's n
 ball, inside the box, slow and smooth, the same at any frame length, lighting the ball from every side), the trace's
 CPU twin (rays landing on the shape, fewer steps landing in the same place, shadows across the seams, the occlusion
 agreeing with 0.1.1's shade), the quality's controller (steady frames kept, late frames stepping down one level at a
-time, a useless step undone, fades never jumping), and each shader parsed, validated and written as GLSL ES 3.0 for
-WebGL2 (the ball's surface computed at one place in it, no derivatives).
+time and as far as it takes, frames slow from the first or for long still late, a useless descent undone, a 30 Hz
+display costing one descent, fades never jumping), and each shader parsed, validated and written as GLSL ES 3.0 for
+WebGL2 (the ball's surface computed at one place in it, no derivatives, its uniform laid out as the scene packs it,
+its trace's constants the CPU twin's).
 
 The pictures, and the scheme's cost at 3840x2160 (drawn off-screen with no window and nothing listening; Vulkan, or
 OpenGL with `LIMINAL_XIU_BACKEND=gl`):
@@ -118,7 +125,7 @@ cargo run --release --example shots -- --make [WGSL BYTES]
 ```
 
 On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 cost about 0.29 ms a frame more than frames that only clear with
-Vulkan (0.358 ms against 0.067 ms; 0.1.1: 0.21 ms more), 0.40 ms more with the ball at its largest; about 1.0 ms more
+Vulkan (0.358 ms against 0.067 ms; 0.1.1: 0.21 ms more), 0.39 ms more with the ball at its largest; about 1.0 ms more
 with OpenGL (1.14 ms against 0.14 ms). Making the ball's pipeline takes about 3 ms.
 
 ## Licence

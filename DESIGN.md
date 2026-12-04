@@ -281,13 +281,28 @@ at once (fewer march turns land within 2e-4 of the radius, fewer shadow steps ch
 by more than 0.08 at about 3 points in 10,000, at most 0.12).
 
 When: Xiu's device has no GPU clock, so the controller reads only the steps the scene is given, a pure function of
-them. Not counted: the first (a catch-up), one after a resize, 0, not finite, one of the host's 0.1 s alone (a pause;
-three in a row are counted). The refresh's length is the fifth smallest of the last 120 counted; a frame is late past
-1.45 of it. Down one level once at least a quarter of the frames have been late for a whole second (so the share it
-is judged by is the slow frames' own, not the ramp into them); undone if two seconds later the late share has not
-fallen by 40% (the frames are slow for another reason), then no step down for 30 s; up one level after 8 s with at
-most 2% late, the wait doubling (to two minutes) after a step up taken back within 3 s, back to 8 s after a calm
-minute. A snapshot (one catch-up) and the bench (steps of 1/60 s) stay at L0; `Scene::set_quality` pins a level.
+them (and of the display's refresh when the host says it, `xiu_demos::set_refresh`). Not counted: the first (a
+catch-up), one after a resize, 0, not finite, one of the host's 0.1 s alone (a pause; three in a row are counted).
+
+The refresh's length: the host's when it says (or the steps' when they are shorter); otherwise the shortest *steady*
+step seen (the fifth smallest of the last 120 counted, steady when a quarter of them are within 15% of it), kept while
+frames still come within 20% of it and forgotten after two minutes without one (the display changed). Slow frames
+cannot drag it up: the review of 0.2.0's first build found that the fifth smallest of the last 120 alone rose to the
+slow frames' length within about four seconds, after which they were no longer late, and that frames slow from the
+very first never were. Until a display shows otherwise, the refresh is taken as at most 1/50 s, so a 60 Hz display
+drawn at 30 frames a second from the first is late too; a descent that does not help against that guess (a 30 Hz
+display) drops it, at the cost of one descent. A 144 Hz display drawn at 72 needs the host's word.
+
+A frame is late past 1.45 of the refresh. A **descent** starts once at least a quarter of the frames have been late
+for a whole second (so the share it is judged by is the slow frames' own, not the ramp into them): down one level,
+judged two seconds later, kept if the late share has fallen by 40%, one more level down if it has not and the frames
+are still late, and, if even the lowest level reached did not help (the frames are slow for another reason), back to
+the level it started from, then no step down for 30 s. It is judged as a whole, not a step at a time, because each
+level saves only about 15% and a frame's length comes in whole refreshes: one level may not show where two do (the
+review: L0 and L1 both at two refreshes, only L2 within one, used to undo L1 and stay at L0 for good). Up one level
+after 8 s with at most 2% late, the wait doubling (to two minutes) after a step up taken back within 3 s, back to 8 s
+after a calm minute. A snapshot (one catch-up) and the bench (steps of 1/60 s) stay at L0; `Scene::set_quality` pins
+a level.
 
 ### The cube's grid and its waves (`ripple.rs`, `shaders/grid.wgsl`)
 
@@ -352,7 +367,7 @@ time is the frame's less a frame that only clears):
 
 | target | 0.2.0, as it runs | the ball at its largest, light grazing | 0.1.1 |
 | --- | --- | --- | --- |
-| Vulkan, 3840x2160 | 0.29 ms (0.358 against 0.067) | 0.40 ms (L0), 0.25 ms (L2) | 0.21 ms |
+| Vulkan, 3840x2160 | 0.29 ms (0.358 against 0.067) | 0.39 ms (L0), 0.33 ms (L1), 0.28 ms (L2) | 0.21 ms |
 | Vulkan, 2560x1440 | 0.24 ms | 0.22 ms | |
 | Vulkan, 1455x1298 (the pane at 1.25) | | 0.20 ms | |
 | OpenGL, 3840x2160 | 1.00 ms (1.14 against 0.14) | 0.85 ms | 0.88 ms |

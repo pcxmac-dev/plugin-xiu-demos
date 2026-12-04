@@ -11,7 +11,7 @@
 //!   ball-closeup-0-dimmed.png, the first as it is drawn under the shell's text;
 //! - reference-compare.png (with `--reference`): that picture beside the first close-up;
 //! - light-sheet.png: the first close-up under eight places of the light (0.2.0);
-//! - ladder.png: the first close-up at quality L0 to L3 and their differences from L0 times 8,
+//! - ladder.png: the first close-up at quality L0 to L2 and their differences from L0 times 8,
 //!   the differences in numbers printed (and the same for a 1280x720 frame);
 //! - motion-t<s>.png and motion-sheet.png: 1280x720 every second from 0 to 11 s, the light and
 //!   the ball moving; motion-dimmed.png, the frame at 6 s under the shell's text;
@@ -149,7 +149,7 @@ mod shots {
         let (sheet, sheet_size) = grid_sheet(&frames, size, 4, 2);
         write(&out.join("light-sheet.png"), sheet_size, &sheet);
 
-        // the quality's ladder: L0 to L3 and the differences from L0, times 8
+        // the quality's ladder: L0 to L2 and the differences from L0, times 8
         let mut rungs = Vec::new();
         for level in 0..xiu_demos::quality::LEVELS.len() {
             let (pixels, size) = closeup_lit(&gpu, toward, normalize(KEY), Some(level));

@@ -25,19 +25,26 @@ at 7519b3e8 (the interface unchanged: liminal-xiu needs only the new `rev`). No 
   light rolls a close light off. Deterministic: no randomness, nothing kept between frames. No hardware ray tracing
   (WebGPU and WebGL2 have none); the uniform is 720 bytes (0.1.1: 656), WebGL2's GLSL ES 3.0 still.
 - **Quality stepped down unseen** (`quality.rs`): three levels (march turns 48/40/32, shadow steps 24/12/none, horizon
-  samples 4/2/none), chosen from the frames' lengths alone (no GPU clock on Xiu's device): down one level when a
-  quarter of the frames have been late (a refresh missed) for a whole second, undone after 2 s if that did not help
-  (then none for 30 s), up after 8 s calm (longer after a failed step up). What could be seen fades over 0.75 s; the
-  counts change at once and fewer steps land within 2e-4 of the radius. `Scene::set_quality` pins a level.
+  samples 4/2/none), chosen from the frames' lengths alone (no GPU clock on Xiu's device): a descent when a quarter
+  of the frames have been late (a refresh missed) for a whole second, a level every 2 s while that does not help and
+  the frames are still late, back to where it started if even its lowest level did not help (then none for 30 s), up
+  after 8 s calm (longer after a failed step up). Late against a refresh slow frames cannot raise: the shortest
+  steady step seen (forgotten after two minutes without a frame near it), at most 1/50 s until a display shows
+  otherwise, or the host's (`xiu_demos::set_refresh`, new, like `set_text_shown` outside the interface; liminal-xiu
+  calls it when it names this version). What could be seen fades over 0.75 s; the counts change at once and fewer
+  steps land within 2e-4 of the radius. `Scene::set_quality` pins a level.
 - **The CPU twin** (`trace.rs`): the shader's march, shadow ray and horizons in f64 over `shape.rs`, which now gives
   the surface's slope and normal too.
-- **Tests**: 30 new (90 in all with the four WebGL2 ones). Each new rule was broken on purpose and its test failed
+- **Tests**: 37 new (97 in all with the six WebGL2 ones; two of those read the shader's `Ball` struct's offsets and
+  hold its trace's constants and rules to the CPU twin's). Each new rule was broken on purpose and its test failed
   (the light let into the ball, not going round it in a face, its substeps tied to the frames, a level skipped, a fade
-  made a jump, a useless step down kept, the outer horizon pair left out, a second call of the surface in the shader,
-  the uniform's light, the march's crossing).
+  made a jump, a useless step down kept, a descent stopped after one level, slow frames raising the refresh, no
+  ceiling, the host's refresh ignored, an undo to one level up, the outer horizon pair left out, a second call of the
+  surface in the shader, the uniform's light, the march's crossing, the struct's light and lamp swapped, the
+  shadow's lift changed in the shader alone, the shadow phase dropped).
 - **`examples/shots.rs`**: the light sheet, the quality's ladder, 12 s of motion, the light's path; `--bench` with
   `--size`, `--quality` and `--worst`; `--make` times making the ball's pipeline. On the RTX 5090 Laptop GPU at
-  3840x2160: 0.29 ms a frame more than a clear with Vulkan (0.1.1: 0.21), 0.40 ms with the ball at its largest; about
+  3840x2160: 0.29 ms a frame more than a clear with Vulkan (0.1.1: 0.21), 0.39 ms with the ball at its largest; about
   1.0 ms more with OpenGL; the pipeline made in about 3 ms.
 
 ## 0.1.1 (2026-12-03)

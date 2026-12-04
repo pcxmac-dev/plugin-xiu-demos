@@ -448,7 +448,7 @@ mod tests {
         let (traced, old) = (traced / f64::from(n), old / f64::from(n));
         println!("occlusion: traced {traced}, 0.1.1 {old}");
         assert!((traced - old).abs() < 0.04, "traced {traced}, 0.1.1 {old}");
-        // and with the outer pair left out (L2) too
+        // and with the outer pair left out (L1) too
         let mut inner = 0.0;
         for _ in 0..n {
             let u = unit(&mut rng);
