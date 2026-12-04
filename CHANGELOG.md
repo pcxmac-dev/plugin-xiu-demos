@@ -27,6 +27,8 @@ liminal-xiu needs only the new `rev`). No new dependency.
   differs); Mystify every 1.5 s; the lone hits searched for ten minutes (the ball's new start has no lone floor hit in
   the first four); `--bench --scheme NAME`. On the RTX 5090 Laptop GPU at 3840x2160 with Vulkan, more than a clear:
   `ball` 0.27 ms, `mystify` 0.05 ms.
+- **`set_refresh`'s doc** (the review): the host names the monitor's rate natively; liminal-xiu 0.22.8's page leaves it
+  `None`, as the README says (it said the browser's shortest frame interval, which no host measures).
 
 ## 0.2.0 (2026-12-03)
 

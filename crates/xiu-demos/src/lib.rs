@@ -86,8 +86,8 @@ pub fn text_shown() -> bool {
 static REFRESH: AtomicU64 = AtomicU64::new(0);
 
 /// Tells the schemes how long the display's refresh is, in seconds, when the host knows it (the
-/// monitor's rate natively, the browser's shortest frame interval on the web); `None` when it does
-/// not. The ball's quality judges late frames against it ([`quality::Quality::set_refresh`]):
+/// monitor's rate natively; liminal-xiu 0.22.8's page leaves it `None`, as a browser has no way
+/// to tell its display's rate); `None` when it does not. The ball's quality judges late frames against it ([`quality::Quality::set_refresh`]):
 /// without it, frames over budget from the very first are told apart only by a guess (no display
 /// slower than 50 Hz). Read at each step; a value that is not a length is ignored. (Like
 /// [`set_text_shown`], outside xiu-scheme's interface at 7519b3e: liminal-xiu calls it when it
