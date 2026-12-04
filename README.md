@@ -19,9 +19,17 @@ inside it:
   and 20 white hexagons. Each panel is pillowed, its crown on the outer sphere and its sides falling towards its seams;
   along every seam the surface dips into a narrow groove where the stitches are. So it is not perfectly round: its
   outline is gently scalloped where seams cross it (about 3% of its radius), and its normals, its shade and its
-  highlights come from that shape. It is ray-marched per pixel (the surface's radius for each direction, the same
-  function the tests check on the CPU), anti-aliased at its edge, smooth and glossy under a clear coat that mirrors a
-  soft box light, as the user's reference picture shows.
+  highlights come from that shape. It is traced per pixel (the surface's radius for each direction, the same
+  function the tests check on the CPU), anti-aliased at its edge, smooth and glossy under a clear coat, as the user's
+  reference picture shows.
+- **The light** (0.2.0; the user: "lets use a moving light source and use ray tracing to render the ball if
+  possible"): one small light moving slowly inside the cube, never drawn, seen only in what it does to the ball. It
+  drifts along a slow path, mostly in the cube's front half, and slips aside when the ball comes, never closer than
+  1.25 of the ball's radius to its centre. From each pixel the ball is traced: a shadow ray to the light (soft, so the
+  pillows shade the seams under a grazing light), the horizons across the seams (their occlusion), and one reflected
+  ray in the clear coat (the light's highlight moving with it, its glow, the room). When frames run late the tracing
+  is stepped down (fewer steps, the shadow and the occlusion faded to simpler ones over 0.75 s, never a pop), and back
+  up when they are calm. No hardware ray tracing: WebGPU and WebGL2 have none, so the fragment shader traces.
 - **Its flight**: a calm speed (0.42 window heights a second), perfectly elastic bounces off the six faces (the speed
   never changes), collisions at the padded shape's outer radius (the crowns: no part of it ever sinks into a face),
   and spin taken from each touch: the face's grip takes most of the slip at the contact point away, as a real ball's
@@ -38,8 +46,9 @@ inside it:
   (`xiu_demos::set_text_shown`).
 - The ball's radius (to its crowns) is 7.5% of the window's shorter side; the cube is one window height deep.
 
-Pictures, drawn off-screen by `examples/shots.rs`: the ball close up from three sides beside the reference, the waves
-on the back wall, the floor and a side wall 0 to 1.5 s after a bounce, and the scene at rest.
+Pictures, drawn off-screen by `examples/shots.rs`: the ball close up from three sides beside the reference, the ball
+under eight places of the light, the quality's levels and their differences, the scene every second for 12 s, the
+light's path, the waves on the back wall, the floor and a side wall 0 to 1.5 s after a bounce, and the scene at rest.
 
 ## In Xiu
 
@@ -92,19 +101,25 @@ The tests need no GPU and open no window: the ball's shape (the crowns on the ou
 outline not a circle), the flight (a million steps in the box, the energy kept, the spin from the touch, collisions at
 the outer radius), the panels (32 centres, 90 seams, their angles), the waves (crests running outward, dark troughs,
 nothing at the contact point, gone within their life), the grid, nothing drawn at rest, the dimming under the text, a
-GPU failure dropping the scheme, the generator, Mystify against the old code's numbers, and each shader parsed,
-validated and written as GLSL ES 3.0 for WebGL2.
+GPU failure dropping the scheme, the generator, Mystify against the old code's numbers, the light (never in the
+ball, inside the box, slow and smooth, the same at any frame length, lighting the ball from every side), the trace's
+CPU twin (rays landing on the shape, fewer steps landing in the same place, shadows across the seams, the occlusion
+agreeing with 0.1.1's shade), the quality's controller (steady frames kept, late frames stepping down one level at a
+time, a useless step undone, fades never jumping), and each shader parsed, validated and written as GLSL ES 3.0 for
+WebGL2 (the ball's surface computed at one place in it, no derivatives).
 
 The pictures, and the scheme's cost at 3840x2160 (drawn off-screen with no window and nothing listening; Vulkan, or
 OpenGL with `LIMINAL_XIU_BACKEND=gl`):
 
 ```
 cargo run --release --example shots -- OUT_DIR [--reference PNG]
-cargo run --release --example shots -- --bench
+cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--quality N] [--worst]
+cargo run --release --example shots -- --make [WGSL BYTES]
 ```
 
-On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 cost about 0.2 ms a frame more than frames that only clear with
-Vulkan (0.27 ms against 0.064 ms), and about 0.9 ms more with OpenGL (1.01 ms against 0.13 ms).
+On an RTX 5090 Laptop GPU, 600 frames at 3840x2160 cost about 0.29 ms a frame more than frames that only clear with
+Vulkan (0.358 ms against 0.067 ms; 0.1.1: 0.21 ms more), 0.40 ms more with the ball at its largest; about 1.0 ms more
+with OpenGL (1.14 ms against 0.14 ms). Making the ball's pipeline takes about 3 ms.
 
 ## Licence
 

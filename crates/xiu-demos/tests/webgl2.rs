@@ -90,9 +90,35 @@ fn the_ball_reads_its_32_panels_from_a_uniform_block_small_enough_for_webgl2() {
     assert!(fs.contains("uniform Ball_block"), "{fs}");
     assert!(fs.contains("[32]"), "{fs}");
     assert!(vs.contains("gl_VertexID"));
-    // WebGL2's smallest uniform block is 16 KiB; the ball's is 656 bytes
-    assert_eq!(xiu_demos::scene::BALL_FLOATS * 4, 656);
+    // WebGL2's smallest uniform block is 16 KiB; the ball's is 720 bytes (0.1.1's 656, then the
+    // light, the lamp, the quality's counts and weights)
+    assert_eq!(xiu_demos::scene::BALL_FLOATS * 4, 720);
     const { assert!(xiu_demos::scene::BALL_FLOATS * 4 <= 16 * 1024) };
+}
+
+#[test]
+fn the_ball_computes_its_skin_at_one_place_and_takes_no_derivatives() {
+    // one copy of the surface's radius in the compiled code (FXC, under WebGL2 on Windows,
+    // inlines every call), and no derivative anywhere, so the trace's loops may end per pixel
+    let source = xiu_demos::scene::BALL_SHADER;
+    let code: String = source
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    let calls = code.matches("skin(").count() - code.matches("fn skin(").count();
+    assert_eq!(calls, 1, "skin( is called {calls} times");
+    for d in ["dpdx", "dpdy", "fwidth"] {
+        assert!(!code.contains(d), "{d}");
+    }
+    // and the loop's bound comes from the uniform, under a hard cap
+    assert!(code.contains("ball.quality"));
+    assert!(code.contains("const TURNS: i32 = 96;"));
+    let [_, fs] = glsl_es_300("ball.wgsl", source).try_into().unwrap();
+    assert!(!fs.contains("dFdx") && !fs.contains("fwidth"));
 }
 
 #[test]

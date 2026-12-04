@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.2.0 (2026-12-03)
+
+The ball under a moving light, traced per pixel (the user, 2026-12-03: "also to the soccer ball, lets use a moving
+light source and use ray tracing to render the ball if possible"). Still against liminal-xiu's `xiu/crates/xiu-scheme`
+at 7519b3e8 (the interface unchanged: liminal-xiu needs only the new `rev`). No new dependency.
+
+- **One light, moving** (`light.rs`): a point light (a bulb a fifth of the ball's radius, never drawn) on a slow
+  Lissajous path inside the cube (periods 47, 29 and 61 s, mostly in the front half, at most 0.085 window heights a
+  second at 16:9), its phases from the seed after Mystify's numbers and the ball's (both unchanged). It keeps a place
+  of its own, moved in fixed substeps of 1/240 s of the scene's time against a copy of the ball stepped exactly there:
+  it follows its path calmly (at most 0.2 window heights a second), makes way when the ball comes within 3 radii (out
+  of the way and off the ball's line), is never closer than 1.25 radii to the ball's centre (pressed against a face,
+  it goes round the ball within the face), and stays inside the box. The same for the same scene time whatever the
+  frames' lengths.
+- **Traced per pixel** (`shaders/ball.wgsl`): all of a pixel's rays are one loop with phases, the surface's radius
+  computed once a turn (one copy in the compiled code instead of 0.1.1's four): the march through the shell (its
+  crossing now halved and then interpolated), a shadow ray to the light (a soft shadow from the bulb's size, never
+  sharper than a pixel except right at the surface, so the pillows shade the seams under a grazing light and the
+  terminator is soft), the horizons across the seams (two pairs of samples; the occlusion set to agree with 0.1.1's
+  shade on average), and one reflection in the clear coat against a faint environment: the bulb (the highlight that
+  moves with the light), its glow, the room's gradient. The light falls off softly with distance; 0.1.1's fixed key,
+  fill and rim lights are gone (the room the light lights keeps the far side readable). A shoulder above 0.8 in linear
+  light rolls a close light off. Deterministic: no randomness, nothing kept between frames. No hardware ray tracing
+  (WebGPU and WebGL2 have none); the uniform is 720 bytes (0.1.1: 656), WebGL2's GLSL ES 3.0 still.
+- **Quality stepped down unseen** (`quality.rs`): three levels (march turns 48/40/32, shadow steps 24/12/none, horizon
+  samples 4/2/none), chosen from the frames' lengths alone (no GPU clock on Xiu's device): down one level when a
+  quarter of the frames have been late (a refresh missed) for a whole second, undone after 2 s if that did not help
+  (then none for 30 s), up after 8 s calm (longer after a failed step up). What could be seen fades over 0.75 s; the
+  counts change at once and fewer steps land within 2e-4 of the radius. `Scene::set_quality` pins a level.
+- **The CPU twin** (`trace.rs`): the shader's march, shadow ray and horizons in f64 over `shape.rs`, which now gives
+  the surface's slope and normal too.
+- **Tests**: 30 new (90 in all with the four WebGL2 ones). Each new rule was broken on purpose and its test failed
+  (the light let into the ball, not going round it in a face, its substeps tied to the frames, a level skipped, a fade
+  made a jump, a useless step down kept, the outer horizon pair left out, a second call of the surface in the shader,
+  the uniform's light, the march's crossing).
+- **`examples/shots.rs`**: the light sheet, the quality's ladder, 12 s of motion, the light's path; `--bench` with
+  `--size`, `--quality` and `--worst`; `--make` times making the ball's pipeline. On the RTX 5090 Laptop GPU at
+  3840x2160: 0.29 ms a frame more than a clear with Vulkan (0.1.1: 0.21), 0.40 ms with the ball at its largest; about
+  1.0 ms more with OpenGL; the pipeline made in about 3 ms.
+
 ## 0.1.1 (2026-12-03)
 
 For Xiu 0.22.6, which tells the schemes whether its text is shown before every frame it draws (still against

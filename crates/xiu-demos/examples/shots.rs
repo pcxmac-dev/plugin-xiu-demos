@@ -7,8 +7,16 @@
 //! Writes:
 //! - ball-closeup-0.png, -1 and -2: the ball alone, about 500 px across, from three sides (a
 //!   hexagon, a pentagon and a corner where three panels meet turned to the camera), at full
-//!   brightness; ball-closeup-0-dimmed.png, the first as it is drawn under the shell's text;
+//!   brightness, the light pinned above left in front (where 0.1.1's key light was);
+//!   ball-closeup-0-dimmed.png, the first as it is drawn under the shell's text;
 //! - reference-compare.png (with `--reference`): that picture beside the first close-up;
+//! - light-sheet.png: the first close-up under eight places of the light (0.2.0);
+//! - ladder.png: the first close-up at quality L0 to L3 and their differences from L0 times 8,
+//!   the differences in numbers printed (and the same for a 1280x720 frame);
+//! - motion-t<s>.png and motion-sheet.png: 1280x720 every second from 0 to 11 s, the light and
+//!   the ball moving; motion-dimmed.png, the frame at 6 s under the shell's text;
+//! - light-path.png: the light's and the ball's paths over two minutes, from the front and from
+//!   above (the closest they came printed);
 //! - impact-back-t<ms>.png, impact-floor-t<ms>.png and impact-side-t<ms>.png: 1280x720, the waves
 //!   on the back wall, the floor and a side wall 0, 100, 300, 600, 1000 and 1500 ms after the
 //!   ball hits it; impact-sheet.png, the back wall's six in one picture;
@@ -16,10 +24,17 @@
 //!
 //! LIMINAL_XIU_BACKEND=gl draws with OpenGL.
 //!
-//!     cargo run --release --example shots -- --bench [FRAMES]
+//!     cargo run --release --example shots -- --bench [FRAMES] [--size WxH] [--quality N] [--worst]
 //!
-//! Draws nothing to keep: the scheme's cost at 3840x2160, FRAMES frames (600 unless given: ten
-//! seconds of the scene at 60 a second) each waited for, against as many frames that only clear.
+//! Draws nothing to keep: the scheme's cost at 3840x2160 (or WxH), FRAMES frames (600 unless
+//! given: ten seconds of the scene at 60 a second) each waited for, against as many frames that
+//! only clear; at a pinned quality level with `--quality`; with `--worst`, the ball pinned at its
+//! largest (touching the window in the middle) and the light grazing it from the side.
+//!
+//!     cargo run --release --example shots -- --make [WGSL BYTES]
+//!
+//! Times making the ball's pipeline (its shader compiled), five times: the crate's own, or the
+//! WGSL file given with a uniform of BYTES bytes (0.1.1's shader, to compare).
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -53,6 +68,8 @@ mod shots {
 
     pub fn run() {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        let flag = |name: &str| args.iter().position(|a| a == name);
+        let value = |name: &str| flag(name).and_then(|i| args.get(i + 1)).cloned();
         let gl = std::env::var("LIMINAL_XIU_BACKEND").is_ok_and(|b| b.eq_ignore_ascii_case("gl"));
         let (device, queue, name) = device(gl);
         println!("drawing with {name}");
@@ -64,8 +81,29 @@ mod shots {
         if args.first().is_some_and(|a| a == "--bench") {
             let frames = args
                 .get(1)
+                .filter(|a| !a.starts_with("--"))
                 .map_or(600, |f| f.parse().expect("a number of frames"));
-            bench(&gpu, frames);
+            let size = value("--size").map_or((3840, 2160), |s| {
+                let (w, h) = s.split_once('x').expect("WxH");
+                (w.parse().expect("a width"), h.parse().expect("a height"))
+            });
+            let level = value("--quality").map(|q| q.parse().expect("a level"));
+            bench(&gpu, frames, size, level, flag("--worst").is_some());
+            return;
+        }
+        if args.first().is_some_and(|a| a == "--make") {
+            match (args.get(1), args.get(2)) {
+                (Some(path), Some(bytes)) => {
+                    let source = std::fs::read_to_string(path).expect("the WGSL file");
+                    make_times(&gpu, &source, bytes.parse().expect("a size in bytes"), path);
+                }
+                _ => make_times(
+                    &gpu,
+                    xiu_demos::scene::BALL_SHADER,
+                    (xiu_demos::scene::BALL_FLOATS * 4) as u64,
+                    "ball.wgsl (0.2.0)",
+                ),
+            }
             return;
         }
         let out = PathBuf::from(args.first().map_or("shots", String::as_str));
@@ -92,11 +130,99 @@ mod shots {
                 xiu_demos::set_text_shown(false);
             }
         }
-        if let (Some(reference), Some((ours, size))) = (reference, first) {
+        if let (Some(reference), Some((ours, size))) = (reference, first.as_ref()) {
             let (theirs, their_size) = read(&reference);
-            let (sheet, sheet_size) = side_by_side(&theirs, their_size, &ours, size);
+            let (sheet, sheet_size) = side_by_side(&theirs, their_size, ours, *size);
             write(&out.join("reference-compare.png"), sheet_size, &sheet);
         }
+
+        // the first close-up under eight places of the light
+        let toward = sides()[0].1;
+        let mut lit = Vec::new();
+        for (label, way) in LIGHT_PLACES {
+            let (pixels, size) = closeup_lit(&gpu, toward, normalize(way), None);
+            println!("light-sheet: {label}");
+            lit.push((pixels, size));
+        }
+        let size = lit[0].1;
+        let frames: Vec<Vec<u8>> = lit.into_iter().map(|(p, _)| p).collect();
+        let (sheet, sheet_size) = grid_sheet(&frames, size, 4, 2);
+        write(&out.join("light-sheet.png"), sheet_size, &sheet);
+
+        // the quality's ladder: L0 to L3 and the differences from L0, times 8
+        let mut rungs = Vec::new();
+        for level in 0..xiu_demos::quality::LEVELS.len() {
+            let (pixels, size) = closeup_lit(&gpu, toward, normalize(KEY), Some(level));
+            rungs.push((pixels, size));
+        }
+        let size = rungs[0].1;
+        let mut ladder: Vec<Vec<u8>> = rungs.iter().map(|(p, _)| p.clone()).collect();
+        for level in 1..rungs.len() {
+            let (mean, p999, most) = differ(&rungs[level - 1].0, &rungs[level].0);
+            println!(
+                "ladder close-up L{} to L{level}: mean {mean:.3}/255, 99.9% under {p999}/255, most {most}/255",
+                level - 1
+            );
+            let (mean, p999, most) = differ(&rungs[0].0, &rungs[level].0);
+            println!(
+                "ladder close-up L0 to L{level}: mean {mean:.3}/255, 99.9% under {p999}/255, most {most}/255"
+            );
+        }
+        ladder.push(vec![0; ladder[0].len()]);
+        for level in 1..rungs.len() {
+            ladder.push(difference(&rungs[0].0, &rungs[level].0, 8));
+        }
+        let (sheet, sheet_size) = grid_sheet(&ladder, size, 4, 2);
+        write(&out.join("ladder.png"), sheet_size, &sheet);
+        let viewport = Viewport {
+            size: SIZE,
+            scale: 1.0,
+        };
+        let frames: Vec<Vec<u8>> = (0..xiu_demos::quality::LEVELS.len())
+            .map(|level| {
+                let mut scene = scene_at(&gpu, viewport, 6.0, true);
+                scene.set_quality(Some(level));
+                shoot(&gpu, &mut scene, viewport)
+            })
+            .collect();
+        for level in 1..frames.len() {
+            let (mean, p999, most) = differ(&frames[level - 1], &frames[level]);
+            println!(
+                "ladder 1280x720 at 6 s L{} to L{level}: mean {mean:.4}/255, 99.9% under {p999}/255, most {most}/255",
+                level - 1
+            );
+        }
+
+        // the light and the ball moving: every second from 0 to 11 s
+        let mut moving = Vec::new();
+        for s in 0..12u32 {
+            let mut scene = scene_at(&gpu, viewport, f64::from(s), true);
+            let pixels = shoot(&gpu, &mut scene, viewport);
+            write(&out.join(format!("motion-t{s}.png")), SIZE, &pixels);
+            let at = scene.light().place().unwrap();
+            let b = scene.ball().unwrap().centre;
+            println!(
+                "motion-t{s}: light at ({:.3}, {:.3}, {:.3}), ball at ({:.3}, {:.3}, {:.3}), {} ripple(s)",
+                at[0],
+                at[1],
+                at[2],
+                b[0],
+                b[1],
+                b[2],
+                scene.ripples().len()
+            );
+            moving.push(pixels);
+        }
+        let (sheet, sheet_size) = contact_sheet(&moving, SIZE);
+        write(&out.join("motion-sheet.png"), sheet_size, &sheet);
+        xiu_demos::set_text_shown(true);
+        let mut scene = scene_at(&gpu, viewport, 6.0, true);
+        let pixels = shoot(&gpu, &mut scene, viewport);
+        write(&out.join("motion-dimmed.png"), SIZE, &pixels);
+        xiu_demos::set_text_shown(false);
+
+        // the light's and the ball's paths
+        light_path(&out);
 
         // the waves after a bounce on the back wall, the floor and a side wall
         let viewport = Viewport {
@@ -178,9 +304,40 @@ mod shots {
         Quat::about(axis, dot(from, to).clamp(-1.0, 1.0).acos())
     }
 
+    /// Where the light is put for the close-ups, from the ball's centre: above left in front,
+    /// where 0.1.1's key light was.
+    const KEY: V3 = [-0.45, 0.6, -0.68];
+
+    /// The light's eight places for the light sheet, as ways from the ball's centre.
+    const LIGHT_PLACES: [(&str, V3); 8] = [
+        ("front left, high", [-0.45, 0.6, -0.68]),
+        ("front right", [0.7, 0.1, -0.7]),
+        ("above", [0.0, 1.0, -0.15]),
+        ("below", [0.1, -1.0, -0.2]),
+        ("left, grazing", [-1.0, 0.05, 0.08]),
+        ("right, grazing", [1.0, -0.1, 0.1]),
+        ("behind left", [-0.5, 0.3, 0.8]),
+        ("straight behind", [0.0, 0.1, 1.0]),
+    ];
+
+    /// How far the close-ups' light is from the ball's centre, window heights (where it gives
+    /// 0.1.1's key light's strength).
+    const LIGHT_DISTANCE: f64 = 0.6;
+
     /// The ball alone at the window, `toward` (in its frame) turned to the camera and tilted a
-    /// little, drawn about 500 px across and cut out square.
+    /// little, drawn about 500 px across and cut out square, lit from above left in front.
     fn closeup(gpu: &Gpu<'_>, toward: V3) -> (Vec<u8>, (u32, u32)) {
+        closeup_lit(gpu, toward, normalize(KEY), None)
+    }
+
+    /// The close-up with the light the way `light` from the ball's centre (pinned, at
+    /// [`LIGHT_DISTANCE`]), at a quality level or adaptive (at full quality: one step).
+    fn closeup_lit(
+        gpu: &Gpu<'_>,
+        toward: V3,
+        light: V3,
+        level: Option<usize>,
+    ) -> (Vec<u8>, (u32, u32)) {
         let side = 3560;
         let viewport = Viewport {
             size: (side, side),
@@ -198,6 +355,13 @@ mod shots {
         let face_on = turning(normalize(toward), [0.0, 0.0, -1.0]);
         let tilt = Quat::about([1.0, 0.0, 0.0], -0.3).then(Quat::about([0.0, 0.0, 1.0], 0.35));
         ball.turn = face_on.then(tilt).normalized();
+        let c = ball.centre;
+        scene.pin_light(Some([
+            c[0] + light[0] * LIGHT_DISTANCE,
+            c[1] + light[1] * LIGHT_DISTANCE,
+            c[2] + light[2] * LIGHT_DISTANCE,
+        ]));
+        scene.set_quality(level);
         scene.update(0.0);
         let pixels = shoot(gpu, &mut scene, viewport);
         let s = scene.space();
@@ -220,20 +384,38 @@ mod shots {
         scene
     }
 
-    /// The scheme's cost at 3840x2160 (scale 2), run by xiu-scheme's host as Xiu runs it:
-    /// `frames` frames of it, each submitted and waited for (its update and buffers on the CPU,
-    /// then the pass), against as many frames whose pass only clears. The frames step at 60 a
-    /// second, so the ball moves, hits and ripples as it does on a screen.
-    fn bench(gpu: &Gpu<'_>, frames: u32) {
+    /// The scheme's cost at `size` (3840x2160: scale 2), run by xiu-scheme's host as Xiu runs
+    /// it: `frames` frames of it, each submitted and waited for (its update and buffers on the
+    /// CPU, then the pass), against as many frames whose pass only clears. The frames step at 60
+    /// a second, so the ball moves, hits and ripples as it does on a screen. With `level`, the
+    /// ball's quality pinned; with `worst`, the scene driven by itself (as the host does: resize,
+    /// update, prepare, draw), the ball pinned at its largest in the middle of the window and the
+    /// light grazing it from the side.
+    fn bench(gpu: &Gpu<'_>, frames: u32, size: (u32, u32), level: Option<usize>, worst: bool) {
         let viewport = Viewport {
-            size: (3840, 2160),
-            scale: 2.0,
+            size,
+            scale: f64::from(size.1) / 1080.0,
         };
         let texture = target(gpu, viewport.size, false);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut host = Host::new(gpu, registry(), SEED, THEME);
+        let mut scene = Scene::new(SEED);
+        scene.init(gpu, &THEME);
+        scene.resize(viewport);
+        scene.set_quality(level);
+        let own = level.is_some() || worst;
         let mut frame = |scheme: bool, n: u32| {
-            if scheme {
+            if scheme && own {
+                scene.update(if n == 0 { 0.0 } else { 1.0 / 60.0 });
+                if worst {
+                    let r = scene.ball().unwrap().radius;
+                    let ball = scene.ball_mut().unwrap();
+                    ball.centre = [0.0, 0.0, r];
+                    ball.velocity = [0.0; 3];
+                    scene.pin_light(Some([-1.3 * r, 0.0, r * 1.15]));
+                }
+                scene.prepare(gpu);
+            } else if scheme {
                 host.frame(gpu, viewport, Some(f64::from(n) / 60.0));
             }
             let mut encoder = gpu
@@ -241,7 +423,9 @@ mod shots {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             {
                 let mut pass = begin(&mut encoder, &target);
-                if scheme {
+                if scheme && own {
+                    scene.draw(&mut pass);
+                } else if scheme {
                     host.draw(&mut pass);
                 }
             }
@@ -266,11 +450,206 @@ mod shots {
             let mean = ms.iter().sum::<f64>() / ms.len() as f64;
             let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
             let (median, p95, most) = (at(0.5), at(0.95), at(1.0));
+            let quality = match (level, worst) {
+                (_, _) if !scheme => String::new(),
+                (Some(l), w) => format!(" (L{l}{})", if w { ", worst" } else { "" }),
+                (None, true) => " (adaptive, worst)".to_string(),
+                (None, false) => " (adaptive)".to_string(),
+            };
             println!(
-                "{label:>10}: {frames} frames at 3840x2160: mean {mean:.3} ms, median {median:.3} \
-                 ms, 95th {p95:.3} ms, most {most:.3} ms"
+                "{label:>10}{quality}: {frames} frames at {}x{}: mean {mean:.3} ms, median {median:.3} \
+                 ms, 95th {p95:.3} ms, most {most:.3} ms",
+                size.0, size.1
             );
         }
+    }
+
+    /// Making the ball's pipeline from `source` (a uniform of `bytes`), five times, timed: the
+    /// shader compiled by the driver (the first frame waits for it).
+    fn make_times(gpu: &Gpu<'_>, source: &str, bytes: u64, label: &str) {
+        for k in 0..5 {
+            let start = std::time::Instant::now();
+            let module = gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("timed ball"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+            let layout = gpu
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(bytes),
+                        },
+                        count: None,
+                    }],
+                });
+            let pipeline_layout =
+                gpu.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: None,
+                        bind_group_layouts: &[Some(&layout)],
+                        immediate_size: 0,
+                    });
+            let _pipeline = gpu
+                .device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("timed ball"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: FORMAT,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("made");
+            println!(
+                "making {label}'s pipeline, time {}: {:.1} ms",
+                k + 1,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// The light's and the ball's paths over two minutes at 60 Hz (1280x720), from the front
+    /// (x, y) and from above (x, z), side by side: the light yellow, the ball's centre blue, the
+    /// box grey; the closest they came printed.
+    fn light_path(out: &Path) {
+        let viewport = Viewport {
+            size: SIZE,
+            scale: 1.0,
+        };
+        let mut scene = Scene::new(SEED);
+        scene.resize(viewport);
+        let space = *scene.space();
+        let (lo, hi) = (space.min(), space.max());
+        let panel = 600u32;
+        let gap = 20u32;
+        let size = (panel * 2 + gap, panel);
+        let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
+        for c in px.chunks_mut(4) {
+            c.copy_from_slice(&[16, 16, 16, 255]);
+        }
+        let span = (hi[0] - lo[0]).max(1.0) * 1.05;
+        let mut plot = |x: f64, y: f64, which: u32, colour: [u8; 3]| {
+            let fx = (x / span + 0.5) * f64::from(panel);
+            let fy = (0.5 - y / span) * f64::from(panel);
+            if fx < 0.0 || fy < 0.0 || fx >= f64::from(panel) || fy >= f64::from(panel) {
+                return;
+            }
+            let (ix, iy) = (fx as u32 + which * (panel + gap), fy as u32);
+            let i = ((iy * size.0 + ix) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&colour);
+        };
+        // the box's outline in each view: front (x, y), above (x, z from the window)
+        for k in 0..2000 {
+            let s = f64::from(k) / 2000.0;
+            let x = lo[0] + (hi[0] - lo[0]) * s;
+            for (a, b) in [(x, lo[1]), (x, hi[1])] {
+                plot(a, b, 0, [90, 90, 90]);
+            }
+            for (a, b) in [(x, 0.5 - lo[2]), (x, 0.5 - hi[2])] {
+                plot(a, b, 1, [90, 90, 90]);
+            }
+            let y = lo[1] + (hi[1] - lo[1]) * s;
+            plot(lo[0], y, 0, [90, 90, 90]);
+            plot(hi[0], y, 0, [90, 90, 90]);
+            let z = lo[2] + (hi[2] - lo[2]) * s;
+            plot(lo[0], 0.5 - z, 1, [90, 90, 90]);
+            plot(hi[0], 0.5 - z, 1, [90, 90, 90]);
+        }
+        let mut closest = f64::MAX;
+        let r = scene.ball().unwrap().radius;
+        for _ in 0..(120 * 60) {
+            scene.update(1.0 / 60.0);
+            let l = scene.light().place().unwrap();
+            let b = scene.ball().unwrap().centre;
+            closest = closest.min(length([l[0] - b[0], l[1] - b[1], l[2] - b[2]]) / r);
+            plot(b[0], b[1], 0, [80, 150, 255]);
+            plot(b[0], 0.5 - b[2], 1, [80, 150, 255]);
+            plot(l[0], l[1], 0, [255, 220, 90]);
+            plot(l[0], 0.5 - l[2], 1, [255, 220, 90]);
+        }
+        println!(
+            "light-path: over two minutes the light came within {closest:.3} outer radii of the ball's centre (never under {})",
+            xiu_demos::light::NEAREST
+        );
+        write(&out.join("light-path.png"), size, &px);
+    }
+
+    /// Mean, 99.9th percentile and largest difference of two pictures' colour channels, /255.
+    fn differ(a: &[u8], b: &[u8]) -> (f64, u8, u8) {
+        let mut d: Vec<u8> = a
+            .chunks(4)
+            .zip(b.chunks(4))
+            .flat_map(|(p, q)| (0..3).map(move |c| p[c].abs_diff(q[c])))
+            .collect();
+        let mean = d.iter().map(|&x| f64::from(x)).sum::<f64>() / d.len() as f64;
+        d.sort_unstable();
+        let p999 = d[((d.len() - 1) as f64 * 0.999) as usize];
+        (mean, p999, *d.last().unwrap_or(&0))
+    }
+
+    /// The difference of two pictures times `gain`, as a picture.
+    fn difference(a: &[u8], b: &[u8], gain: u32) -> Vec<u8> {
+        a.chunks(4)
+            .zip(b.chunks(4))
+            .flat_map(|(p, q)| {
+                let d = |c: usize| (u32::from(p[c].abs_diff(q[c])) * gain).min(255) as u8;
+                [d(0), d(1), d(2), 255]
+            })
+            .collect()
+    }
+
+    /// Pictures of one size laid `columns` to a row, `rows` rows, at their own size.
+    fn grid_sheet(
+        frames: &[Vec<u8>],
+        size: (u32, u32),
+        columns: u32,
+        rows: u32,
+    ) -> (Vec<u8>, (u32, u32)) {
+        let gap = 8;
+        let total = (
+            size.0 * columns + gap * (columns - 1),
+            size.1 * rows + gap * (rows - 1),
+        );
+        let pieces: Vec<Piece<'_>> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (col, row) = (i as u32 % columns, i as u32 / columns);
+                (
+                    f.as_slice(),
+                    size,
+                    (col * (size.0 + gap), row * (size.1 + gap)),
+                )
+            })
+            .collect();
+        (canvas(total, &pieces), total)
     }
 
     /// The scene alone on the CPU, stepped at 240 a second: when and where it hits.

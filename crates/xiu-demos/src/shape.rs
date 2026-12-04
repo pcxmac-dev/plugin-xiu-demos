@@ -16,7 +16,7 @@
 //! them). The pillow rises with a soft minimum of those distances (rounded where seams meet at
 //! a corner), the groove follows the nearest seam.
 
-use crate::math::{V3, dot, length, normalize, sub};
+use crate::math::{V3, add, dot, length, normalize, scale, sub};
 use crate::telstar::Panel;
 
 /// The crowns, on the outer sphere: the radius collisions use.
@@ -55,6 +55,43 @@ pub struct Skin {
     pub soft: f64,
     /// The surface's radius there, in parts of the outer radius.
     pub radius: f64,
+    /// The way the soft distance grows (the seams' unit normals, weighted as the soft minimum
+    /// weighs them), and the nearest seam's unit normal into this panel.
+    pub pull: V3,
+    pub across: V3,
+}
+
+/// How fast the pillow rises with the soft distance `ds`.
+pub fn pillow_slope(ds: f64) -> f64 {
+    let x = ds / PILLOW_REACH;
+    if !(0.0..=1.0).contains(&x) {
+        return 0.0;
+    }
+    let y = 1.0 - x;
+    3.0 * PILLOW / PILLOW_REACH * y * y
+}
+
+/// How fast the surface climbs out of the groove with `d`.
+pub fn groove_slope(d: f64) -> f64 {
+    let x = (d / GROOVE).clamp(0.0, 1.0);
+    GROOVE_DEPTH * 6.0 * x * (1.0 - x) / GROOVE
+}
+
+impl Skin {
+    /// The surface's slope at the unit direction `u` it was found for: the radius's gradient
+    /// across the sphere (tangent to it), per radian.
+    pub fn slope(&self, u: V3) -> V3 {
+        let tangent = |v: V3| sub(v, scale(u, dot(u, v)));
+        add(
+            scale(tangent(self.pull), pillow_slope(self.soft)),
+            scale(tangent(self.across), groove_slope(self.seam)),
+        )
+    }
+
+    /// The shape's unit normal there (no stitches): `normalize(u - slope / r)`.
+    pub fn normal(&self, u: V3) -> V3 {
+        normalize(sub(u, scale(self.slope(u), 1.0 / self.radius)))
+    }
 }
 
 /// The pillow's rise `ds` in from the seams: steepest at its foot, flat from [`PILLOW_REACH`] in.
@@ -88,15 +125,19 @@ pub fn skin(panels: &[Panel], u: V3) -> Skin {
         .collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
     let own = order[0].1;
-    let mut nearest = (f64::MAX, own);
+    let mut nearest = (f64::MAX, own, [0.0; 3]);
     let mut sum = 0.0;
+    let mut pull = [0.0; 3];
     for &(_, j) in &order[1..NEAREST] {
         let diff = sub(w(own), w(j));
-        let d = dot(u, diff) / length(diff);
+        let m = scale(diff, 1.0 / length(diff));
+        let d = dot(u, m);
         if d < nearest.0 {
-            nearest = (d, j);
+            nearest = (d, j, m);
         }
-        sum += (-d / SOFT).exp();
+        let e = (-d / SOFT).exp();
+        sum += e;
+        pull = add(pull, scale(m, e));
     }
     let soft = -SOFT * sum.ln();
     Skin {
@@ -105,6 +146,8 @@ pub fn skin(panels: &[Panel], u: V3) -> Skin {
         seam: nearest.0,
         soft,
         radius: profile(soft, nearest.0),
+        pull: scale(pull, 1.0 / sum),
+        across: nearest.2,
     }
 }
 
@@ -144,8 +187,43 @@ pub fn outline(panels: &[Panel], view: V3, e: V3, samples: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{add, cross, scale};
+    use crate::math::cross;
     use crate::telstar::{self, corners};
+
+    #[test]
+    fn the_slope_is_the_radiuss_gradient() {
+        // against differences of the radius, along two ways across the sphere at many places
+        let panels = telstar::panels();
+        let mut rng = xiu_scheme::Rng::new(11);
+        let mut checked = 0;
+        for _ in 0..4000 {
+            let u = normalize([0.0; 3].map(|_: f64| rng.range(-1.0, 1.0)));
+            let sk = skin(&panels, u);
+            // away from the kinks: the groove's edge, the pillow's top, a change of panel order
+            if (sk.seam - GROOVE).abs() < 2e-3 || (sk.soft - PILLOW_REACH).abs() < 2e-3 {
+                continue;
+            }
+            let e1 = normalize(cross(u, [0.3, 0.5, 0.8]));
+            let e2 = cross(u, e1);
+            let g = sk.slope(u);
+            let h = 1e-6;
+            for e in [e1, e2] {
+                let at = |s: f64| skin(&panels, normalize(add(u, scale(e, s))));
+                let (a, b) = (at(h), at(-h));
+                if a.own != sk.own || b.own != sk.own || a.next != sk.next || b.next != sk.next {
+                    continue;
+                }
+                let numeric = (a.radius - b.radius) / (2.0 * h);
+                assert!(
+                    (numeric - dot(g, e)).abs() < 1e-4,
+                    "{u:?}: {numeric} {}",
+                    dot(g, e)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 5000, "{checked}");
+    }
 
     #[test]
     fn the_crowns_are_on_the_outer_sphere_and_the_seams_lower() {

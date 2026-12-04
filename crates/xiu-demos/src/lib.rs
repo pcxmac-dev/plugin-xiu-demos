@@ -24,14 +24,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod ball;
+pub mod light;
 pub mod lines;
 pub mod math;
 pub mod mystify;
+pub mod quality;
 pub mod ripple;
 pub mod scene;
 pub mod shape;
 pub mod space;
 pub mod telstar;
+pub mod trace;
 
 /// Adds this plug-in's schemes to Xiu's registry: `mystify` first, Xiu's default.
 pub fn register(registry: &mut xiu_scheme::Registry) {

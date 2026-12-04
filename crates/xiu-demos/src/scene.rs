@@ -15,12 +15,16 @@ use std::task::{Context, Poll, Waker};
 use xiu_scheme::{Entry, Gpu, Rng, Scheme, Theme, Viewport};
 
 use crate::ball::{Ball, Impact, Start};
+use crate::light::{self, Light};
 use crate::lines::{self, Segment};
+use crate::math::V3;
 use crate::mystify::{LINE_PX, Mystify};
+use crate::quality::{self, Quality};
 use crate::ripple::{self, Ripple, Ripples};
 use crate::shape;
 use crate::space::{EYE, Space};
 use crate::telstar::{self, Panel};
+use crate::trace;
 
 /// The scheme's name, as `scheme set` takes it.
 pub const NAME: &str = "mystify";
@@ -40,8 +44,12 @@ pub const STITCHES: f64 = 10.0;
 /// The grid's lines: half their width in pixels at scale 1 (each a little over a pixel wide).
 pub const GRID_HALF_PX: f64 = 0.65;
 
-/// Floats in the ball's uniform: 9 vectors, then the 32 panels.
-pub const BALL_FLOATS: usize = (9 + telstar::PANELS) * 4;
+/// Floats in the ball's uniform: 13 vectors (0.1.1's 9, then the light, the lamp, the quality's
+/// counts and its weights), then the 32 panels: 720 bytes.
+pub const BALL_FLOATS: usize = (13 + telstar::PANELS) * 4;
+
+/// Where the panels start in the ball's uniform, in floats.
+pub const BALL_PANELS_AT: usize = 13 * 4;
 /// Floats in the grid's uniform: 4 vectors.
 pub const GRID_FLOATS: usize = 16;
 
@@ -96,6 +104,10 @@ pub struct Scene {
     show_mystify: bool,
     start: Start,
     ball: Option<Ball>,
+    /// The light moving in the box (0.2.0).
+    light: Light,
+    /// The ball's quality, stepped down when frames run late (0.2.0).
+    quality: Quality,
     ripples: Ripples,
     impacts: Vec<Impact>,
     /// The scheme's own time: the sum of the steps it was given.
@@ -119,11 +131,15 @@ impl Scene {
         let mut rng = Rng::new(seed);
         let mystify = Mystify::new(&mut rng);
         let start = Start::new(&mut rng.fork());
+        // after the ball's: Mystify's numbers and the ball's start as 0.1.1 drew them
+        let light = Light::new(&mut rng.fork());
         Scene {
             mystify,
             show_mystify: true,
             start,
             ball: None,
+            light,
+            quality: Quality::new(),
             ripples: Ripples::default(),
             impacts: Vec::new(),
             time: 0.0,
@@ -161,6 +177,28 @@ impl Scene {
     /// The ball to move or turn by hand (pictures of it from chosen sides).
     pub fn ball_mut(&mut self) -> Option<&mut Ball> {
         self.ball.as_mut()
+    }
+
+    /// The light (its place: [`Light::place`]).
+    pub fn light(&self) -> &Light {
+        &self.light
+    }
+
+    /// Pins the light at a place in the box (window heights; pictures lit from chosen sides), or
+    /// lets it move again (`None`).
+    pub fn pin_light(&mut self, place: Option<V3>) {
+        self.light.pin(place);
+    }
+
+    /// The ball's quality now.
+    pub fn quality(&self) -> &Quality {
+        &self.quality
+    }
+
+    /// Pins the ball's quality at a level (L0 the best; pictures, the bench), or lets it adapt
+    /// to the frames again (`None`, the default).
+    pub fn set_quality(&mut self, level: Option<usize>) {
+        self.quality.pin(level);
     }
 
     /// Whether Mystify's lines are drawn (always in Xiu; pictures of the ball alone leave them out).
@@ -228,8 +266,33 @@ impl Scene {
             shape::GROOVE_DEPTH,
             shape::INNER,
         ]);
+        let at = self.light.place().unwrap_or(ball.centre);
+        push([at[0], at[1], at[2], light::STRENGTH]);
+        push([
+            light::BULB * ball.radius * shape::OUTER,
+            light::GLOW,
+            light::FALLOFF,
+            light::ROOM,
+        ]);
+        let counts = self.quality.counts();
+        let most = quality::MOST;
+        push([
+            f64::from(counts.march.min(most.march)),
+            f64::from(counts.halvings.min(most.halvings)),
+            f64::from(counts.shadow.min(most.shadow)),
+            f64::from(counts.horizon.min(most.horizon)),
+        ]);
+        let blend = self.quality.blend();
+        push([blend.shadow, blend.occlusion, blend.outer, trace::K]);
+        // each panel's unit normal over its plane's distance (what the shader's search takes),
+        // and the distance
         for p in &self.panels {
-            push([p.normal[0], p.normal[1], p.normal[2], p.distance]);
+            push([
+                p.normal[0] / p.distance,
+                p.normal[1] / p.distance,
+                p.normal[2] / p.distance,
+                p.distance,
+            ]);
         }
         out
     }
@@ -332,6 +395,10 @@ impl Scheme for Scene {
             Some(ball) => ball.refit(&self.space),
             None => self.ball = Some(Ball::place(&self.start, &self.space)),
         }
+        if let Some(ball) = &self.ball {
+            self.light.place_in(ball, &self.space, self.time);
+        }
+        self.quality.resized();
     }
 
     fn update(&mut self, dt: f64) {
@@ -349,6 +416,8 @@ impl Scheme for Scene {
         }
         self.time = before + dt;
         self.ripples.expire(self.time);
+        self.light.advance(self.time, &self.space);
+        self.quality.step(dt);
     }
 
     fn prepare(&mut self, gpu: &Gpu<'_>) {
@@ -728,9 +797,16 @@ mod tests {
         );
         // the shape's numbers, as shape.rs has them
         assert_eq!(u[32..36], [0.028f32, 0.17, 0.006, shape::INNER as f32]);
-        // the twelve pentagons first, then the hexagons (a larger plane distance first)
-        let distance = |i: usize| u[36 + i * 4 + 3];
-        assert!(distance(0) > distance(12));
+        // the twelve pentagons first, then the hexagons (a larger plane distance first), each as
+        // its unit normal over its distance
+        let panel = |i: usize| &u[BALL_PANELS_AT + i * 4..BALL_PANELS_AT + i * 4 + 4];
+        assert!(panel(0)[3] > panel(12)[3]);
+        for i in 0..telstar::PANELS {
+            let p = panel(i);
+            let n = [p[0] * p[3], p[1] * p[3], p[2] * p[3]];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "{i}: {len}");
+        }
         assert_eq!(
             s.ball_uniform(true, false)[6],
             1.0,
@@ -743,6 +819,89 @@ mod tests {
                 .iter()
                 .all(|&x| x == 0.0)
         );
+    }
+
+    #[test]
+    fn the_balls_uniform_holds_the_light_and_the_quality() {
+        let mut s = scene((1280, 720));
+        s.update(3.0);
+        let u = s.ball_uniform(false, false);
+        let ball = *s.ball().unwrap();
+        let at = s.light().place().unwrap();
+        assert_eq!(
+            u[36..40],
+            [
+                at[0] as f32,
+                at[1] as f32,
+                at[2] as f32,
+                light::STRENGTH as f32
+            ]
+        );
+        assert_eq!(
+            u[40..44],
+            [
+                (light::BULB * ball.radius) as f32,
+                light::GLOW as f32,
+                light::FALLOFF as f32,
+                light::ROOM as f32
+            ]
+        );
+        // full quality from the start: L0's counts, everything traced
+        let l0 = quality::LEVELS[0];
+        assert_eq!(
+            u[44..48],
+            [
+                l0.march as f32,
+                l0.halvings as f32,
+                l0.shadow as f32,
+                l0.horizon as f32
+            ]
+        );
+        assert_eq!(u[48..52], [1.0, 1.0, 1.0, trace::K as f32]);
+        // a pinned level: its counts and weights at once
+        s.set_quality(Some(quality::LOWEST));
+        let u = s.ball_uniform(false, false);
+        assert_eq!(u[44..48], [32.0, 5.0, 0.0, 0.0]);
+        assert_eq!(u[48..51], [0.0, 0.0, 0.0]);
+        // a pinned light is the one drawn
+        s.pin_light(Some([0.1, 0.2, 0.3]));
+        assert_eq!(s.ball_uniform(false, false)[36..39], [0.1, 0.2, 0.3]);
+        // the light moves with time, the same for the same steps
+        s.pin_light(None);
+        let before = s.ball_uniform(false, false)[36..39].to_vec();
+        s.update(2.0);
+        assert_ne!(s.ball_uniform(false, false)[36..39], before[..]);
+    }
+
+    #[test]
+    fn the_light_drawn_is_inside_the_box_and_out_of_the_ball_after_resizes() {
+        let mut s = Scene::new(SEED);
+        for (size, scale) in [
+            ((900, 600), 1.0),
+            ((1455, 1298), 1.25),
+            ((640, 360), 1.0),
+            ((2560, 1440), 2.0),
+        ] {
+            s.resize(Viewport { size, scale });
+            for k in 0..(60 * 30) {
+                if k > 0 {
+                    s.update(1.0 / 60.0);
+                }
+                let u = s.written(false).ball;
+                let ball = s.ball().unwrap();
+                let r = ball.radius * shape::OUTER;
+                let at = [f64::from(u[36]), f64::from(u[37]), f64::from(u[38])];
+                let d = crate::math::length(crate::math::sub(at, ball.centre));
+                // within the light's substep of the ball drawn (the light keeps from the ball as
+                // it was at its last substep, at most 1/240 s before)
+                let slack = crate::ball::SPEED * light::SUBSTEP + 1e-6;
+                assert!(d >= light::NEAREST * r - slack, "{size:?} {k}: {}", d / r);
+                let (lo, hi) = (s.space().min(), s.space().max());
+                for i in 0..3 {
+                    assert!(at[i] > lo[i] && at[i] < hi[i], "{size:?} {k}");
+                }
+            }
+        }
     }
 
     #[test]
